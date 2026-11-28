@@ -94,7 +94,7 @@ final class Stackless_EDD_UUPD_Release_API {
             if(in_array($field,['homepage','author_url'],true))$val=esc_url_raw($val);
             update_post_meta($id,self::P.$field,$val);
         }
-        if($r->has_param('changelog')){$entry=wp_kses_post((string)$r->get_param('changelog'));update_post_meta($id,self::P.'changelog',$entry!==''?'<h4>'.esc_html($version).'</h4>'.$entry:'');}
+        if($r->has_param('changelog')){$entry=wp_kses_post((string)$r->get_param('changelog'));update_post_meta($id,self::P.'changelog',$entry);}
         foreach(['icon_1x','icon_2x','banner_low','banner_high'] as $art)if($r->has_param($art)){
             $value=trim((string)$r->get_param($art));if($value!==''&&(!wp_http_validate_url($value)||stripos($value,'https://')!==0))return new WP_Error('edd_release_artwork','Artwork must be HTTPS.', ['status'=>400]);
             update_post_meta($id,Stackless_EDD_UUPD_Bridge::META_PREFIX.$art,esc_url_raw($value));

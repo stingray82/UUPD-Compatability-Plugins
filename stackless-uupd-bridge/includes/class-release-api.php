@@ -129,7 +129,7 @@ final class Stackless_UUPD_Release_API {
         $product->update_meta_data('_stackless_sl_version', $version);
         if ($request->has_param('changelog')) {
             $entry = wp_kses_post((string)$request->get_param('changelog'));
-            $product->update_meta_data('_stackless_sl_changelog', $entry !== '' ? '<h4>' . esc_html($version) . '</h4>' . $entry : '');
+            $product->update_meta_data('_stackless_sl_changelog', $entry);
         }
         foreach ($fields as $key=>$value) { $product->update_meta_data('_stackless_sl_'.$key, $value); }
         if ($request->has_param('upgrade_notice')) { $product->update_meta_data('_stackless_uupd_upgrade_notice', wp_kses_post((string)$request->get_param('upgrade_notice'))); }

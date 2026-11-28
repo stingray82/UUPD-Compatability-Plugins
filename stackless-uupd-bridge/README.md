@@ -1,4 +1,4 @@
-# Stackless → UUPD Bridge 1.1.2
+# Stackless → UUPD Bridge 1.1.3
 
 Install `stackless-uupd-bridge.zip` as a WordPress plugin **on the WooCommerce/Stackless store only**. Enable Stackless Software Licensing. **Do not** run `uupd-wooapi.php` at the same time: both own the UUPD compatibility routes.
 
@@ -60,7 +60,7 @@ Send `multipart/form-data` fields:
 | `version` | **Required**, for example `1.4.0` or `v1.4.0` |
 | `package` | Optional ZIP file upload with top-level folder matching software slug |
 | `download_url` | Alternatively an HTTPS ZIP URL, not together with `package` |
-| `changelog` | Optional HTML that **replaces** the product's changelog, with a version heading |
+| `changelog` | Optional HTML that **replaces** the product's changelog as submitted; no version heading is added |
 | `requires_wp`, `tested_wp`, `requires_php` | Optional version constraints, updates Stackless licensing fields |
 | `upgrade_notice` | Optional upgrade message returned in UUPD metadata |
 | `icon_1x`, `icon_2x`, `banner_low`, `banner_high` | Optional direct HTTPS artwork URLs; also editable in Licensing |
