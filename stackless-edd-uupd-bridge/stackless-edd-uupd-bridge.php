@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Stackless EDD → UUPD Bridge
  * Description: UUPD compatibility, per-download loader generation and authenticated release deployment for Stackless EDD.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Requires PHP: 7.4
  * License: GPL-2.0-or-later
  */

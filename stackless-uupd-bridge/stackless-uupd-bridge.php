@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Stackless → UUPD Compatibility Bridge
  * Description: UUPD-compatible licensing and metadata endpoints backed by Stackless Software Licensing, plus product bootloader generator.
- * Version: 1.1.1
+ * Version: 1.1.2
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  * License: GPL-2.0-or-later
@@ -49,7 +49,7 @@ if ( false === has_action( 'admin_menu', 'uupd_compat_register_transport_setting
 
 if (!class_exists('Stackless_UUPD_Bridge')) {
 final class Stackless_UUPD_Bridge {
-    const VERSION = '1.1.0';
+    const VERSION = '1.1.2';
     const NS = 'uupd/v1';
     const META_PREFIX = '_stackless_uupd_';
 
