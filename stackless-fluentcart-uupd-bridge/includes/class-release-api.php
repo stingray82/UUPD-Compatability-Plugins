@@ -5,12 +5,21 @@ defined('ABSPATH') || exit;
 final class Stackless_FluentCart_UUPD_Release_API {
 	const META = '_gtfc_sl_config';
 	const RELEASES = '_gtfc_sl_releases';
+	const DOWNLOADS = '_gtfc_uupd_native_downloads';
+	const TOKENS = '_gtfc_uupd_package_tokens';
 
 	public static function boot() { add_action('rest_api_init', [__CLASS__, 'routes'], 31); }
 
 	public static function routes() {
-		register_rest_route('uupd/v1', '/products/(?P<slug>[a-z0-9_.-]+)/release', [
-			'methods' => 'POST', 'callback' => [__CLASS__, 'release'], 'permission_callback' => [__CLASS__, 'permit'],
+		// The generic publish route is the original universal deploy.sh contract.
+		// Keep the provider-specific route as an optional compatibility alias.
+		foreach (['/products/', '/fluent/products/'] as $prefix) {
+			register_rest_route('uupd/v1', $prefix . '(?P<slug>[a-z0-9_.-]+)/release', [
+				'methods' => 'POST', 'callback' => [__CLASS__, 'release'], 'permission_callback' => [__CLASS__, 'permit'],
+			]);
+		}
+		register_rest_route('uupd/v1', '/fluent/package/(?P<slug>[a-z0-9_.-]+)/(?P<version>[A-Za-z0-9._+-]+)/(?P<filename>[A-Za-z0-9._+-]+\.zip)', [
+			'methods' => 'GET', 'callback' => [__CLASS__, 'package'], 'permission_callback' => '__return_true',
 		]);
 		register_rest_route('uupd/v1', '/package/(?P<slug>[a-z0-9_.-]+)/(?P<version>[A-Za-z0-9._+-]+)', [
 			'methods' => 'GET', 'callback' => [__CLASS__, 'package'], 'permission_callback' => '__return_true',
@@ -58,6 +67,122 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		return true;
 	}
 
+	/** Use the installed FluentCart storage driver, not a second upload directory. */
+	private static function downloadReady($product_id) {
+		if (!class_exists('\FluentCart\App\Services\FileSystem\FileManager')
+			|| !class_exists('\FluentCart\App\Services\FileSystem\StorageBucketResolver')
+			|| !class_exists('\FluentCart\App\Services\FileSystem\StoragePath')
+			|| !class_exists('\FluentCart\Framework\Http\Request\File')
+			|| !class_exists('\FluentCart\App\Models\ProductDownload')
+			|| !class_exists('\FluentCart\App\Models\ProductDetail')) {
+			return new WP_Error('fluent_release_download_driver', 'FluentCart native storage is unavailable. Update or enable FluentCart.', ['status' => 503]);
+		}
+		$bucket = \FluentCart\App\Services\FileSystem\StorageBucketResolver::resolve('local');
+		if (is_wp_error($bucket)) return $bucket;
+		if (!\FluentCart\App\Models\ProductDetail::query()->where('post_id', $product_id)->first()) {
+			return new WP_Error('fluent_release_product_detail', 'FluentCart product details not found.', ['status' => 409]);
+		}
+		return true;
+	}
+
+	/** Match only a download row owned by this bridge (including v1.0.3 External URL rows). */
+	private static function ownedDownload($id, $version) {
+		$model = '\FluentCart\App\Models\ProductDownload';
+		$map = get_post_meta($id, self::DOWNLOADS, true);
+		$map = is_array($map) ? $map : [];
+		$entry = $map[$version] ?? [];
+		$row = !empty($entry['id']) ? $model::query()->where('post_id', $id)->where('id', (int) $entry['id'])->first() : null;
+		if ($row) {
+			$native = $row->driver === 'local' && !empty($entry['path']) && (string) $row->file_path === $entry['path'];
+			$legacy = $row->driver === 'gtfc_external_url' && !empty($entry['registry_id'])
+				&& basename((string) $row->file_path) === $entry['registry_id'];
+			if (!$native && !$legacy) {
+				return new WP_Error('fluent_release_download_changed', 'This version is attached to a manually changed file. No file was overwritten.', ['status' => 409]);
+			}
+		}
+		return ['row' => $row, 'map' => $map];
+	}
+
+	/** Attach a file already uploaded by FluentCart's own FileManager/LocalDriver. */
+	private static function registerDownload($id, $version, $name, $path, $size, $config, $owned) {
+		$model = '\FluentCart\App\Models\ProductDownload';
+		$map = $owned['map'];
+		$row = $owned['row'];
+		try {
+			$detail = \FluentCart\App\Models\ProductDetail::query()->where('post_id', $id)->first();
+			$detail->manage_downloadable = 1;
+			if ($detail->save() === false) throw new \RuntimeException('Product details not saved.');
+			if (!$row) {
+				$previous = !empty($config['download_id']) ? $model::query()->where('post_id', $id)->where('id', (int) $config['download_id'])->first() : null;
+				$row = new $model();
+				$row->post_id = $id;
+				$row->download_identifier = wp_generate_uuid4();
+				$row->product_variation_id = $previous && is_array($previous->product_variation_id) ? $previous->product_variation_id : [];
+				$row->settings = $previous && is_array($previous->settings) ? $previous->settings : [];
+				$row->serial = (int) $model::query()->where('post_id', $id)->max('serial') + 1;
+			}
+			// The native write paths resolve the storage bucket on the server, not from the client.
+			$settings = is_array($row->settings) ? $row->settings : [];
+			$settings['bucket'] = '';
+			$row->settings = $settings;
+			$row->title = $name;
+			$row->type = 'zip';
+			$row->driver = 'local';
+			$row->file_name = $name;
+			$row->file_path = $path;
+			$row->file_url = $path;
+			$row->file_size = (int) $size;
+			if ($row->save() === false || !$row->id) throw new \RuntimeException('Download not saved.');
+		} catch (\Throwable $e) {
+			return new WP_Error('fluent_release_download_save', 'Native upload succeeded but the product download could not be saved. Check the FluentCart and PHP logs.', ['status' => 500]);
+		}
+		$map[$version] = ['id' => (int) $row->id, 'path' => $path];
+		update_post_meta($id, self::DOWNLOADS, $map);
+		if (get_post_meta($id, self::DOWNLOADS, true) != $map) {
+			return new WP_Error('fluent_release_download_mapping', 'Download attached but its version mapping could not be saved.', ['status' => 500]);
+		}
+		// Do not delete old uploads or registry entries: previous signed/native links or
+		// merchant-managed assets may still use them. An identical-version retry keeps its row id.
+		return (string) $row->id;
+	}
+
+	/** Delegate file movement, extension checks, private naming and storage protection to FluentCart. */
+	private static function nativeUpload($file, $filename) {
+		$tmp = (string) $file['tmp_name'];
+		$size = (int) filesize($tmp);
+		if ($size <= 0) return new WP_Error('fluent_release_upload', 'Uploaded ZIP is empty or unreadable.', ['status' => 400]);
+		try {
+			$native_file = new \FluentCart\Framework\Http\Request\File($tmp, $filename, 'application/zip', $size, UPLOAD_ERR_OK);
+			$manager = new \FluentCart\App\Services\FileSystem\FileManager('local');
+			$result = $manager->uploadFile($tmp, $filename, $native_file, []);
+			if (is_wp_error($result)) return $result;
+			$path = is_array($result) ? (string) ($result['path'] ?? '') : '';
+			if ($path === '' || !\FluentCart\App\Services\FileSystem\StoragePath::isSafe($path)
+				|| ($result['file']['driver'] ?? '') !== 'local') {
+				return new WP_Error('fluent_release_storage', 'FluentCart did not return a valid local upload path.', ['status' => 500]);
+			}
+			$stored = $manager->getFilePath($path);
+			if (!$stored || !is_file($stored) || (int) filesize($stored) !== $size) {
+				return new WP_Error('fluent_release_storage', 'FluentCart could not verify the uploaded ZIP.', ['status' => 500]);
+			}
+			return ['path' => $path, 'size' => $size];
+		} catch (\Throwable $e) {
+			return new WP_Error('fluent_release_storage', 'FluentCart native upload failed. Check local storage settings and PHP logs.', ['status' => 500]);
+		}
+	}
+
+	/** Recover the old bridge's version-keyed records missing an explicit version field. */
+	private static function releaseHistory($id) {
+		$stored = get_post_meta($id, self::RELEASES, true);
+		$records = [];
+		foreach (is_array($stored) ? $stored : [] as $key => $record) {
+			if (!is_array($record)) continue;
+			if (empty($record['version']) && is_string($key) && preg_match('/^[0-9][A-Za-z0-9._+-]*$/', $key)) $record['version'] = $key;
+			$records[] = $record;
+		}
+		return \GTExtensionsFluentCart\Modules\SoftwareLicensing\Releases::merge($records, '');
+	}
+
 	public static function release($request) {
 		$id = self::product($request);
 		$slug = strtolower((string) $request['slug']);
@@ -66,14 +191,19 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		$version = preg_replace('/^v/i', '', trim((string) $request->get_param('version')));
 		if (!$version || strlen($version) > 64 || !preg_match('/^[0-9][A-Za-z0-9._+\-]*$/', $version)) return new WP_Error('fluent_release_version', 'Invalid version.', ['status' => 400]);
 		$mode = sanitize_key((string) ($request->get_param('download_mode') ?: 'append'));
-		if (!in_array($mode, ['append', 'replace'], true)) return new WP_Error('fluent_release_mode', 'download_mode must be append or replace.', ['status' => 400]);
+		if ($mode !== 'append') return new WP_Error('fluent_release_mode', 'Use append for FluentCart releases. Automatic removal of earlier customer downloads is not supported.', ['status' => 400]);
 		foreach (['requires_wp', 'tested_wp', 'requires_php'] as $field) if ($request->has_param($field) && !preg_match('/^[0-9.]*$/', (string) $request->get_param($field))) return new WP_Error('fluent_release_field', 'Invalid ' . $field . '.', ['status' => 400]);
 		$file = $request->get_file_params()['package'] ?? null;
 		$external = trim((string) $request->get_param('download_url'));
-		if ($file && $external) return new WP_Error('fluent_release_package', 'Use package OR download_url.', ['status' => 400]);
-		$package_url = $external;
-		if ($external && (!wp_http_validate_url($external) || stripos($external, 'https://') !== 0 || !preg_match('/\.zip(?:\?.*)?$/i', $external))) return new WP_Error('fluent_release_url', 'Use a valid HTTPS ZIP URL.', ['status' => 400]);
+		if ($external !== '') return new WP_Error('fluent_release_native_upload', 'Upload a ZIP package to FluentCart native storage instead of supplying download_url.', ['status' => 400]);
+		$filename = sanitize_file_name($slug . '-' . $version . '.zip');
+		$download_id = '';
 		if ($file) {
+			if (strlen($filename) > 150 || !preg_match('/^[A-Za-z0-9._+-]+\.zip$/', $filename)) return new WP_Error('fluent_release_filename', 'Software slug and version create an unsupported filename.', ['status' => 400]);
+			$ready = self::downloadReady($id);
+			if (is_wp_error($ready)) return $ready;
+			$owned = self::ownedDownload($id, $version);
+			if (is_wp_error($owned)) return $owned;
 			if (($file['error'] ?? -1) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'] ?? '') || strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION)) !== 'zip' || !class_exists('ZipArchive')) return new WP_Error('fluent_release_upload', 'A valid ZIP upload is required.', ['status' => 400]);
 			$zip = new ZipArchive();
 			if ($zip->open($file['tmp_name'], ZipArchive::CHECKCONS) !== true) return new WP_Error('fluent_release_zip', 'Corrupt ZIP.', ['status' => 400]);
@@ -95,30 +225,25 @@ final class Stackless_FluentCart_UUPD_Release_API {
 			}
 			$zip->close();
 			if (count($roots) !== 1 || !$has_software_entry) return new WP_Error('fluent_release_layout', 'ZIP must contain one plugin or theme directory with its main PHP file or style.css. Its folder name may differ from the software slug.', ['status' => 400]);
-			$uploads = wp_upload_dir();
-			if (!empty($uploads['error'])) return new WP_Error('fluent_release_storage', 'Uploads unavailable.', ['status' => 500]);
-			$dir = trailingslashit($uploads['basedir']) . 'stackless-fluentcart-uupd-releases/';
-			if (!wp_mkdir_p($dir)) return new WP_Error('fluent_release_storage', 'Cannot create release storage.', ['status' => 500]);
-			$deny = "Options -Indexes\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n";
-			if (!is_file($dir . '.htaccess') && file_put_contents($dir . '.htaccess', $deny) === false) return new WP_Error('fluent_release_storage', 'Cannot protect release storage.', ['status' => 500]);
-			if (!is_file($dir . 'index.html')) file_put_contents($dir . 'index.html', '');
-			$name = wp_unique_filename($dir, $slug . '-' . $version . '-' . wp_generate_password(8, false) . '.zip');
-			$path = $dir . $name;
-			if (!move_uploaded_file($file['tmp_name'], $path)) return new WP_Error('fluent_release_storage', 'Cannot store ZIP.', ['status' => 500]);
-			@chmod($path, 0640);
-			$token = wp_generate_password(48, false, false);
-			$tokens = get_post_meta($id, '_gtfc_uupd_package_tokens', true);
-			$tokens = is_array($tokens) ? $tokens : [];
-			$tokens[$version] = ['hash' => hash('sha256', $token), 'file' => $name];
-			update_post_meta($id, '_gtfc_uupd_package_tokens', $tokens);
-			$package_url = rest_url('uupd/v1/package/' . rawurlencode($slug) . '/' . rawurlencode($version)) . '?token=' . rawurlencode($token);
+			$uploaded = self::nativeUpload($file, $filename);
+			if (is_wp_error($uploaded)) return $uploaded;
+			$download_id = self::registerDownload($id, $version, $filename, $uploaded['path'], $uploaded['size'], $config, $owned);
+			if (is_wp_error($download_id)) return $download_id;
+			$tags = get_post_meta($id, $class::FILE_VERSIONS_META, true);
+			$tags = is_array($tags) ? $tags : [];
+			$tags[$download_id] = $version;
+			update_post_meta($id, $class::FILE_VERSIONS_META, $tags);
+		} elseif ($version !== (string) $config['version'] || !$class::package($id)) {
+			return new WP_Error('fluent_release_package', 'A new version requires a ZIP upload.', ['status' => 400]);
 		}
-		if (!$package_url && !$class::package($id)) return new WP_Error('fluent_release_package', 'First release requires a ZIP or HTTPS download_url.', ['status' => 400]);
 		$config['enabled'] = 'yes';
 		$config['slug'] = $slug;
 		$config['version'] = $version;
-		$config['package_source'] = $package_url ? 'custom' : $config['package_source'];
-		$config['package_url'] = $package_url ?: $config['package_url'];
+		if ($download_id !== '') {
+			$config['package_source'] = 'download';
+			$config['download_id'] = $download_id;
+			$config['package_url'] = '';
+		}
 		$config['rollout'] = '100';
 		foreach (['requires_wp', 'tested_wp', 'requires_php', 'upgrade_notice', 'author', 'author_url', 'homepage', 'details_description', 'installation', 'faq', 'requires_plugins', 'software_type'] as $field) {
 			if ($request->has_param($field)) $config[$field] = in_array($field, ['details_description', 'installation', 'faq', 'upgrade_notice'], true) ? wp_kses_post((string) $request->get_param($field)) : sanitize_text_field((string) $request->get_param($field));
@@ -128,16 +253,24 @@ final class Stackless_FluentCart_UUPD_Release_API {
 			$config['changelog'] = $entry;
 		}
 		$class::save($id, $config, $class::variationOverrides($id));
-		$history = $class::releases($id);
+		$history = self::releaseHistory($id);
 		$history = $class::recordRelease($history, $version, gmdate('Y-m-d'));
-		if ($package_url) {
-			$history[$version]['url'] = $package_url;
-			$history[$version]['channel'] = 'stable';
-		}
+		$history[$version]['version'] = $version;
+		$history[$version]['channel'] = \GTExtensionsFluentCart\Modules\SoftwareLicensing\Releases::channelOf($version, (string) ($history[$version]['channel'] ?? ''));
+		if ($download_id !== '') $history[$version]['url'] = ''; // Native tagged/versioned file, not a raw URL.
+		$history[$version]['changelog'] = (string) ($config['changelog'] ?? '');
+		$history = array_values(\GTExtensionsFluentCart\Modules\SoftwareLicensing\Releases::merge($history, ''));
 		update_post_meta($id, $class::RELEASES_META, $history);
+		$class::flush($id);
+		if ((string) $class::read($id)['version'] !== $version || !isset($class::releases($id)[$version])) {
+			return new WP_Error('fluent_release_record_save', 'Could not verify the saved version and release history.', ['status' => 500]);
+		}
+		if ($download_id !== '' && (string) ($class::package($id)['id'] ?? '') !== $download_id) {
+			return new WP_Error('fluent_release_package_save', 'The ZIP was attached but the native update package could not be selected.', ['status' => 500]);
+		}
 		if ($request->get_param('publish')) wp_update_post(['ID' => $id, 'post_status' => 'publish']);
 		clean_post_cache($id);
-		$response = new WP_REST_Response(['success' => true, 'id' => $id, 'product_id' => $id, 'slug' => $slug, 'version' => $version, 'download_mode' => $mode, 'package' => (bool) ($package_url || $class::package($id)), 'last_updated' => current_time('mysql')], 200);
+		$response = new WP_REST_Response(['success' => true, 'id' => $id, 'product_id' => $id, 'slug' => $slug, 'version' => $version, 'download_mode' => $mode, 'package' => (bool) $class::package($id), 'download_id' => $download_id, 'storage_driver' => $download_id !== '' ? 'local' : '', 'filename' => $download_id !== '' ? $filename : '', 'last_updated' => current_time('mysql')], 200);
 		$response->header('Cache-Control', 'no-store');
 		return $response;
 	}
@@ -146,7 +279,7 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		$slug = strtolower((string) $request['slug']);
 		$version = (string) $request['version'];
 		$product_id = \GTExtensionsFluentCart\Modules\SoftwareLicensing\ProductConfig::productIdForSlug($slug);
-		$tokens = $product_id ? get_post_meta($product_id, '_gtfc_uupd_package_tokens', true) : [];
+		$tokens = $product_id ? get_post_meta($product_id, self::TOKENS, true) : [];
 		$record = is_array($tokens) ? ($tokens[$version] ?? null) : null;
 		$provided = (string) $request->get_param('token');
 		if (!$record || !$provided || !hash_equals((string) $record['hash'], hash('sha256', $provided))) return new WP_Error('package_not_found', 'Package not found.', ['status' => 404]);
@@ -157,7 +290,12 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		nocache_headers();
 		header('Content-Type: application/zip');
 		header('Content-Length: ' . filesize($path));
-		header('Content-Disposition: attachment; filename="' . basename($path) . '"');
+		$download_name = (string) ($record['filename'] ?? ($slug . '-' . $version . '.zip'));
+		if (!preg_match('/^[A-Za-z0-9._+-]+\.zip$/', $download_name)) $download_name = 'package.zip';
+		header('Content-Disposition: attachment; filename="' . $download_name . '"');
+		header('X-Robots-Tag: noindex, nofollow', true);
+		header('Referrer-Policy: no-referrer', true);
+		header('X-Content-Type-Options: nosniff', true);
 		readfile($path);
 		exit;
 	}
