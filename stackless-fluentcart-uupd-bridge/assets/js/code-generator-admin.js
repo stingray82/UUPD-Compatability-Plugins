@@ -28,7 +28,15 @@
 			return fallback;
 		}
 
+		function syncCustomParent() {
+			const show = root.find('#stackless-fc-uupd-menu_parent').val() === 'custom'
+				&& root.find('#stackless-fc-uupd-menu_placement').val() === 'submenu'
+				&& root.find('#stackless-fc-uupd-mode').val() !== 'inline';
+			root.find('#stackless-fc-uupd-custom-parent-row').prop('hidden', !show);
+		}
+
 		function refresh() {
+			syncCustomParent();
 			const current = ++generation;
 			if (request) request.abort();
 			notice.hide();

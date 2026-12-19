@@ -3,7 +3,7 @@ Contributors: tdlab
 Tags: fluentcart, software licensing, uupd, updater
 Requires at least: 6.5
 Requires PHP: 7.4
-Stable tag: 1.0.0-dev-5
+Stable tag: 1.0.6
 License: GPLv2 or later
 
 Connects Stackless FluentCart Software Licensing to the UUPD license and update protocol, and accepts authenticated release uploads from the shared deploy.sh script.
@@ -13,10 +13,21 @@ Install this plugin on the FluentCart store and enable Stackless Software Licens
 
 Open Settings > Stackless UUPD Bridge to choose accepted key transports for update metadata requests and the default used by the code generator. Open the FluentCart product's admin menu and choose UUPD code generator to build the client plugin constants, include/registration code, and inline license-box call. The generator requires a saved software slug and uses the product's configured version as its suggested starting version. The generator lets you choose request parameter or Authorization Bearer header for updater metadata checks.
 
-UUPD routes: POST /wp-json/uupd/v1/license/activate, /deactivate and /check; GET /wp-json/uupd/v1/metadata. Release publishing uses POST /wp-json/uupd/v1/products/{slug}/release with the deploy.sh multipart fields.
+UUPD routes: POST /wp-json/uupd/v1/license/activate, /deactivate and /check; GET /wp-json/uupd/v1/metadata. Release publishing uses the original POST /wp-json/uupd/v1/products/{slug}/release with the existing universal deploy.sh multipart fields. The provider-specific /wp-json/uupd/v1/fluent/products/{slug}/release remains an optional alias for clients using it. Do not activate another bridge that claims the same generic release route unless the bridges coordinate their routing. Existing legacy package links remain supported where their route is available. Enable FluentCart Local storage before publishing. ZIPs are uploaded using FluentCart's FileManager and registered as local product assets. GT Extensions External downloads is not needed for new releases. Use append mode. Uploading the same version updates its bridge-owned row. Existing manual downloads are not removed.
 
-Uploaded archives are stored in the WordPress uploads directory with web-server deny rules and served through an opaque token URL after the native FluentCart license download check. Confirm your web server honors .htaccess deny rules when using Apache.
+New uploads and downloads are managed by FluentCart native Local storage, with its generated protected file paths and signed download links. The bridge retains the old token-package route only for older releases, without deleting those files. Confirm your web server blocks direct access to protected download directories, including on Nginx.
 
 == Changelog ==
+= 1.0.6 =
+Add a custom parent admin menu option with a saved slug field; fix predefined parent menu selection.
+= 1.0.5 =
+Restore the original universal deployment route while retaining native FluentCart storage and the optional provider-specific alias.
+= 1.0.4 =
+Use FluentCart native Local upload storage and native downloadable asset records for all new ZIP releases. Preserve display filenames and earlier download links; no External URL provider needed for new uploads.
+= 1.0.3 =
+Register deployed ZIPs as native FluentCart download assets with clean versioned filenames; select the native update package, persist explicit versioned release records, and add provider-specific release and package routes.
+= 1.0.2 =
+Show code generator validation errors for failed AJAX requests, including missing existing-page return paths. Prevent copying stale previews after settings changes.
+
 = 1.0.0 =
 Initial FluentCart UUPD compatibility and deploy.sh release adapter.

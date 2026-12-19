@@ -67,8 +67,33 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		$problems = is_array($problems) ? $problems : [];
 		if (!isset($_POST['uupd']) || !is_array($_POST['uupd'])) {
 			$problems[] = __('UUPD settings were not received. Reload the product licensing page before saving again.', 'stackless-fluentcart-uupd-bridge');
+		} else {
+			$input = wp_unslash($_POST['uupd']);
+			if (($input['menu_placement'] ?? '') === 'submenu' && ($input['mode'] ?? '') !== 'inline'
+				&& ($input['menu_parent'] ?? '') === 'custom' && !self::validCustomParent($input['menu_parent_custom'] ?? '')) {
+				$problems[] = __('Enter a valid custom parent admin menu slug in the UUPD code generator.', 'stackless-fluentcart-uupd-bridge');
+			}
 		}
 		return $problems;
+	}
+
+	private static function parentMenuOptions() {
+		return ['options-general.php' => 'Settings', 'tools.php' => 'Tools', 'plugins.php' => 'Plugins', 'themes.php' => 'Appearance', 'index.php' => 'Dashboard', 'upload.php' => 'Media', 'edit.php' => 'Posts', 'custom' => 'Custom…'];
+	}
+
+	private static function parentMenuChoice($value) {
+		// sanitize_key() strips the dot from built-in parent names such as tools.php.
+		$value = is_string($value) ? $value : '';
+		return array_key_exists($value, self::parentMenuOptions()) ? $value : 'options-general.php';
+	}
+
+	private static function validCustomParent($value) {
+		if (!is_string($value)) return false;
+		$value = trim($value);
+		// A menu slug or relative admin identifier, e.g. edit.php?post_type=book.
+		// No URL, traversal, whitespace, fragments, or the UUPD top-level sentinel.
+		return strlen($value) <= 180 && $value !== 'top_level' && strpos($value, '..') === false
+			&& preg_match('~^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*(?:\?[A-Za-z0-9_-]+=[A-Za-z0-9_.-]+(?:&[A-Za-z0-9_-]+=[A-Za-z0-9_.-]+)*)?$~D', $value);
 	}
 
 	private static function defaults($product_id, $product_config = []) {
@@ -86,6 +111,7 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			'mode' => 'both',
 			'menu_placement' => 'submenu',
 			'menu_parent' => 'options-general.php',
+			'menu_parent_custom' => '',
 			'menu_slug' => sanitize_title($slug ?: $name) . '-license',
 			'menu_title' => $name . ' License',
 			'page_title' => $name . ' License Settings',
@@ -115,6 +141,7 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			'mode' => __('License UI', 'stackless-fluentcart-uupd-bridge'),
 			'menu_placement' => __('License page placement', 'stackless-fluentcart-uupd-bridge'),
 			'menu_parent' => __('Parent admin menu', 'stackless-fluentcart-uupd-bridge'),
+			'menu_parent_custom' => __('Custom parent menu slug', 'stackless-fluentcart-uupd-bridge'),
 			'menu_slug' => __('License menu slug', 'stackless-fluentcart-uupd-bridge'),
 			'menu_title' => __('Menu title', 'stackless-fluentcart-uupd-bridge'),
 			'page_title' => __('Page title', 'stackless-fluentcart-uupd-bridge'),
@@ -129,7 +156,9 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		foreach ($fields as $field => $label) {
 			$id = 'stackless-fc-uupd-' . $field;
 			$value = $values[$field];
-			echo '<tr><th><label for="' . esc_attr($id) . '">' . esc_html($label) . '</label></th><td>';
+			$show_custom = $values['menu_parent'] === 'custom' && $values['menu_placement'] === 'submenu' && $values['mode'] !== 'inline';
+			$row_attributes = $field === 'menu_parent_custom' ? ' id="stackless-fc-uupd-custom-parent-row"' . ($show_custom ? '' : ' hidden') : '';
+			echo '<tr' . $row_attributes . '><th><label for="' . esc_attr($id) . '">' . esc_html($label) . '</label></th><td>';
 			if ($field === 'type') {
 				echo '<select id="' . esc_attr($id) . '" data-field="' . esc_attr($field) . '" disabled><option value="plugin"' . selected($value, 'plugin', false) . '>Plugin</option><option value="theme"' . selected($value, 'theme', false) . '>Theme</option></select>';
 			} elseif ($field === 'mode') {
@@ -140,7 +169,7 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 				echo '<select name="uupd[' . esc_attr($field) . ']" id="' . esc_attr($id) . '" data-field="' . esc_attr($field) . '"><option value="submenu"' . selected($value, 'submenu', false) . '>Submenu</option><option value="top"' . selected($value, 'top', false) . '>Top-level menu</option><option value="existing"' . selected($value, 'existing', false) . '>Use an existing page</option></select>';
 			} elseif ($field === 'menu_parent') {
 				echo '<select name="uupd[' . esc_attr($field) . ']" id="' . esc_attr($id) . '" data-field="' . esc_attr($field) . '">';
-				foreach (['options-general.php' => 'Settings', 'tools.php' => 'Tools', 'plugins.php' => 'Plugins', 'themes.php' => 'Appearance', 'index.php' => 'Dashboard', 'upload.php' => 'Media', 'edit.php' => 'Posts'] as $key => $option) echo '<option value="' . esc_attr($key) . '"' . selected($value, $key, false) . '>' . esc_html($option) . '</option>';
+				foreach (self::parentMenuOptions() as $key => $option) echo '<option value="' . esc_attr($key) . '"' . selected($value, $key, false) . '>' . esc_html($option) . '</option>';
 				echo '</select>';
 			} elseif ($field === 'slug' || $field === 'version') {
 				echo '<input class="regular-text" id="' . esc_attr($id) . '" type="text" data-field="' . esc_attr($field) . '" value="' . esc_attr($value) . '" readonly aria-readonly="true">';
@@ -149,6 +178,8 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			}
 			if ($field === 'slug') echo '<p class="description">Automatically read from this product’s GT Extensions Software Licensing → Updates settings.</p>';
 			if ($field === 'license_key_transport') echo '<p class="description">Controls how the updater sends the license key when requesting update metadata. It does not change the license UI activation requests.</p>';
+			if ($field === 'menu_parent') echo '<p class="description">Used when the license page placement is Submenu. Select Custom to nest under another plugin menu.</p>';
+			if ($field === 'menu_parent_custom') echo '<p class="description">Enter the parent menu slug from add_menu_page(), for example post-access-expiry-settings, or an admin identifier such as edit.php?post_type=book. Do not enter a full URL.</p>';
 			if ($field === 'return_path') echo '<p class="description">For existing-page mode, use a complete admin-relative URL such as admin.php?page=my-settings#license.</p>';
 			if ($field === 'updater_path' || $field === 'ui_path') echo '<p class="description">Path relative to the main plugin file directory.</p>';
 			echo '</td></tr>';
@@ -175,11 +206,16 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		$mode = sanitize_key(wp_unslash($_POST['mode'] ?? 'both'));
 		$license_key_transport = sanitize_key(wp_unslash($_POST['license_key_transport'] ?? 'query')) === 'header' ? 'header' : 'query';
 		$placement = sanitize_key(wp_unslash($_POST['menu_placement'] ?? 'submenu'));
-		$parent = sanitize_key(wp_unslash($_POST['menu_parent'] ?? 'options-general.php'));
-		$allowed_parents = ['options-general.php', 'tools.php', 'plugins.php', 'themes.php', 'index.php', 'upload.php', 'edit.php'];
-		if (!in_array($parent, $allowed_parents, true)) $parent = 'options-general.php';
+		$parent = self::parentMenuChoice(wp_unslash($_POST['menu_parent'] ?? 'options-general.php'));
+		$custom_parent = wp_unslash($_POST['menu_parent_custom'] ?? '');
 		if (!in_array($mode, ['both', 'menu', 'inline'], true)) $mode = 'both';
 		if (!in_array($placement, ['submenu', 'top', 'existing'], true)) $placement = 'submenu';
+		if ($parent === 'custom' && $placement === 'submenu' && $mode !== 'inline') {
+			if (!self::validCustomParent($custom_parent)) {
+				wp_send_json_error(__('Enter a valid custom parent admin menu slug, for example post-access-expiry-settings.', 'stackless-fluentcart-uupd-bridge'), 400);
+			}
+			$parent = trim($custom_parent);
+		}
 		$menu_slug = sanitize_key(wp_unslash($_POST['menu_slug'] ?? ($slug . '-license')));
 		$menu_title = sanitize_text_field(wp_unslash($_POST['menu_title'] ?? ''));
 		$page_title = sanitize_text_field(wp_unslash($_POST['page_title'] ?? ''));
@@ -223,8 +259,8 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 
 	private static function sanitizeSettings($input, $defaults) {
 		$input = is_array($input) ? $input : [];
-		$parent = sanitize_key($input['menu_parent'] ?? $defaults['menu_parent']);
-		$allowed_parents = ['options-general.php', 'tools.php', 'plugins.php', 'themes.php', 'index.php', 'upload.php', 'edit.php'];
+		$parent = self::parentMenuChoice($input['menu_parent'] ?? $defaults['menu_parent']);
+		$custom_parent = $input['menu_parent_custom'] ?? ($defaults['menu_parent_custom'] ?? '');
 		return [
 			'vendor' => sanitize_key(str_replace('-', '_', sanitize_text_field($input['vendor'] ?? $defaults['vendor']))) ?: $defaults['vendor'],
 			'slug' => sanitize_title(sanitize_text_field($input['slug'] ?? $defaults['slug'])),
@@ -233,7 +269,8 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			'type' => ($input['type'] ?? $defaults['type']) === 'theme' ? 'theme' : 'plugin',
 			'mode' => in_array(($input['mode'] ?? $defaults['mode']), ['both', 'menu', 'inline'], true) ? ($input['mode'] ?? $defaults['mode']) : $defaults['mode'],
 			'menu_placement' => in_array(($input['menu_placement'] ?? $defaults['menu_placement']), ['submenu', 'top', 'existing'], true) ? ($input['menu_placement'] ?? $defaults['menu_placement']) : $defaults['menu_placement'],
-			'menu_parent' => in_array($parent, $allowed_parents, true) ? $parent : $defaults['menu_parent'],
+			'menu_parent' => $parent,
+			'menu_parent_custom' => is_string($custom_parent) ? substr(trim(sanitize_text_field($custom_parent)), 0, 180) : '',
 			'menu_slug' => sanitize_key($input['menu_slug'] ?? $defaults['menu_slug']),
 			'menu_title' => sanitize_text_field($input['menu_title'] ?? $defaults['menu_title']),
 			'page_title' => sanitize_text_field($input['page_title'] ?? $defaults['page_title']),
