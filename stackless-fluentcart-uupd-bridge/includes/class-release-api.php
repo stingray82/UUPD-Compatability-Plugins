@@ -7,8 +7,15 @@ final class Stackless_FluentCart_UUPD_Release_API {
 	const RELEASES = '_gtfc_sl_releases';
 	const DOWNLOADS = '_gtfc_uupd_native_downloads';
 	const TOKENS = '_gtfc_uupd_package_tokens';
+	// Separate from the original release date, which controls licensing/history.
+	const UPDATED_AT = '_gtfc_uupd_release_updated_at';
 
-	public static function boot() { add_action('rest_api_init', [__CLASS__, 'routes'], 31); }
+	public static function boot() {
+		add_action('rest_api_init', [__CLASS__, 'routes'], 31);
+		// Stackless supplies the resolved product and offered version after its access checks.
+		add_filter('gtfc_sl_info_payload', [__CLASS__, 'infoUpdatedAt'], 20, 2);
+		add_filter('gtfc_sl_version_payload', [__CLASS__, 'versionUpdatedAt'], 20, 3);
+	}
 
 	public static function routes() {
 		// The generic publish route is the original universal deploy.sh contract.
@@ -183,6 +190,74 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		return \GTExtensionsFluentCart\Modules\SoftwareLicensing\Releases::merge($records, '');
 	}
 
+	/** Store the time of a successful publish, independently for each offered version. */
+	private static function recordUpdatedAt($id, $version, $timestamp) {
+		$dates = get_post_meta($id, self::UPDATED_AT, true);
+		$dates = is_array($dates) ? $dates : [];
+		$dates[$version] = $timestamp;
+		update_post_meta($id, self::UPDATED_AT, $dates);
+		$saved = get_post_meta($id, self::UPDATED_AT, true);
+		return is_array($saved) && isset($saved[$version]) && (int) $saved[$version] === $timestamp;
+	}
+
+	/** Read a FluentCart DATETIME explicitly as UTC, without relying on the server timezone. */
+	private static function utcTimestamp($date) {
+		if (!is_string($date) || $date === '') return null;
+		$parsed = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $date, new \DateTimeZone('UTC'));
+		return $parsed && $parsed->format('Y-m-d H:i:s') === $date && $parsed->getTimestamp() > 0
+			? $parsed->getTimestamp() : null;
+	}
+
+	/** Prefer the recorded publish time; reconstruct legacy releases without dating them as today. */
+	private static function updatedAt($id, $version) {
+		if (!$id || $version === '') return null;
+		$dates = get_post_meta($id, self::UPDATED_AT, true);
+		$stored = is_array($dates) ? ($dates[$version] ?? null) : null;
+		if ((is_int($stored) || (is_string($stored) && preg_match('/^[0-9]+$/D', $stored))) && (int) $stored > 0) {
+			return (int) $stored;
+		}
+
+		// v1.1 and older: the bridge maps exact versions to their own native download rows.
+		// Validate ownership before trusting the row; do not use a different version's upload date.
+		if (class_exists('\FluentCart\App\Models\ProductDownload')) {
+			try {
+				$owned = self::ownedDownload($id, $version);
+				if (!is_wp_error($owned) && !empty($owned['row'])) {
+					$timestamp = self::utcTimestamp($owned['row']->getRawOriginal('updated_at'));
+					if ($timestamp !== null) return $timestamp;
+				}
+			} catch (\Throwable $e) {
+				// Date lookup is best-effort for older releases and must not break update checks.
+			}
+		}
+
+		$class = 'GTExtensionsFluentCart\Modules\SoftwareLicensing\ProductConfig';
+		$history = self::releaseHistory($id);
+		return $class::releasedAt((string) ($history[$version]['date'] ?? ''));
+	}
+
+	/** Match Stackless/WordPress.org's explicitly GMT-labelled plugin-information format. */
+	private static function withUpdatedAt($data, $id, $version) {
+		$timestamp = self::updatedAt($id, $version);
+		if ($timestamp !== null) $data['last_updated'] = gmdate('Y-m-d g:ia', $timestamp) . ' GMT';
+		return $data;
+	}
+
+	public static function infoUpdatedAt($data, $id) {
+		return self::withUpdatedAt($data, $id, (string) ($data['version'] ?? ''));
+	}
+
+	public static function versionUpdatedAt($data, $license, $id) {
+		// Without an eligible offer, Stackless's version route can echo the client's
+		// requested version. Do not expose another channel's dates for that fallback.
+		$ids = \GTExtensionsFluentCart\Modules\SoftwareLicensing\ProductConfig::licenseProduct($license);
+		if (!$ids || (int) $ids[0] !== (int) $id) return $data;
+		$offer = \GTExtensionsFluentCart\Modules\SoftwareLicensing\Service::offer($license, (int) $id, (int) $ids[1]);
+		$version = (string) ($data['new_version'] ?? '');
+		if (!$offer || (string) $offer['version'] !== $version) return $data;
+		return self::withUpdatedAt($data, $id, $version);
+	}
+
 	public static function release($request) {
 		$id = self::product($request);
 		$slug = strtolower((string) $request['slug']);
@@ -268,9 +343,20 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		if ($download_id !== '' && (string) ($class::package($id)['id'] ?? '') !== $download_id) {
 			return new WP_Error('fluent_release_package_save', 'The ZIP was attached but the native update package could not be selected.', ['status' => 500]);
 		}
-		if ($request->get_param('publish')) wp_update_post(['ID' => $id, 'post_status' => 'publish']);
+		if ($request->get_param('publish')) {
+			$published = wp_update_post(['ID' => $id, 'post_status' => 'publish'], true);
+			if (is_wp_error($published) || !$published || get_post_status($id) !== 'publish') {
+				return new WP_Error('fluent_release_publish_save', 'Release saved but the product could not be published.', ['status' => 500]);
+			}
+		}
+		// Only advance the timestamp after the version, release record and selected package
+		// have passed verification. Same-version uploads and details-only releases count too.
+		$updated_at = time();
+		if (!self::recordUpdatedAt($id, $version, $updated_at)) {
+			return new WP_Error('fluent_release_date_save', 'Release saved but its last updated timestamp could not be verified. Retry the release.', ['status' => 500]);
+		}
 		clean_post_cache($id);
-		$response = new WP_REST_Response(['success' => true, 'id' => $id, 'product_id' => $id, 'slug' => $slug, 'version' => $version, 'download_mode' => $mode, 'package' => (bool) $class::package($id), 'download_id' => $download_id, 'storage_driver' => $download_id !== '' ? 'local' : '', 'filename' => $download_id !== '' ? $filename : '', 'last_updated' => current_time('mysql')], 200);
+		$response = new WP_REST_Response(['success' => true, 'id' => $id, 'product_id' => $id, 'slug' => $slug, 'version' => $version, 'download_mode' => $mode, 'package' => (bool) $class::package($id), 'download_id' => $download_id, 'storage_driver' => $download_id !== '' ? 'local' : '', 'filename' => $download_id !== '' ? $filename : '', 'last_updated' => get_date_from_gmt(gmdate('Y-m-d H:i:s', $updated_at))], 200);
 		$response->header('Cache-Control', 'no-store');
 		return $response;
 	}

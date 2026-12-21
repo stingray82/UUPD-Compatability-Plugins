@@ -2,8 +2,8 @@
 Contributors: tdlab
 Tags: fluentcart, software licensing, uupd, updater
 Requires at least: 6.5
-Requires PHP: 7.4
-Stable tag: 1.0.6
+Requires PHP: 8.1
+Stable tag: 1.1.1
 License: GPLv2 or later
 
 Connects Stackless FluentCart Software Licensing to the UUPD license and update protocol, and accepts authenticated release uploads from the shared deploy.sh script.
@@ -17,7 +17,13 @@ UUPD routes: POST /wp-json/uupd/v1/license/activate, /deactivate and /check; GET
 
 New uploads and downloads are managed by FluentCart native Local storage, with its generated protected file paths and signed download links. The bridge retains the old token-package route only for older releases, without deleting those files. Confirm your web server blocks direct access to protected download directories, including on Nginx.
 
+== Last Updated ==
+
+Each successful release stores its UTC timestamp in product post meta (_gtfc_uupd_release_updated_at), keyed by version. UUPD metadata returns the date for the version being offered in the same GMT format as WordPress.org. Republishing an existing version or accepting a details-only release refreshes that timestamp without changing the original release-history date. Earlier releases use the matching bridge-owned download's UTC updated_at, or their recorded release date when no matching timestamp exists. If no historical release information is available, Stackless's original product modification date is retained for its info response. Product edits do not change a stored release timestamp.
+
 == Changelog ==
+= 1.1.1 =
+Persist and serve verified per-version Last Updated timestamps for release uploads and metadata-only releases. Use matching FluentCart download timestamps or release history for older releases, without modifying Stackless or FluentCart.
 = 1.0.6 =
 Add a custom parent admin menu option with a saved slug field; fix predefined parent menu selection.
 = 1.0.5 =
