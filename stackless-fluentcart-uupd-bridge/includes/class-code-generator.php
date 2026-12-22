@@ -60,7 +60,8 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		// GT passes this form unslashed already.
 		$settings = self::sanitizeSettings($input, $defaults);
 		unset($settings['slug'], $settings['version'], $settings['type']);
-		update_post_meta(absint($product_id), self::META, $settings);
+		// WordPress unslashes metadata on write; preserve PHP namespace separators.
+		update_post_meta(absint($product_id), self::META, wp_slash($settings));
 	}
 
 	public static function saveProblems($problems, $product_id) {
@@ -69,6 +70,11 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			$problems[] = __('UUPD settings were not received. Reload the product licensing page before saving again.', 'stackless-fluentcart-uupd-bridge');
 		} else {
 			$input = wp_unslash($_POST['uupd']);
+			foreach (Stackless_FluentCart_UUPD_Settings::identityDefaults() as $field => $default) {
+				if (array_key_exists($field, $input) && Stackless_FluentCart_UUPD_Settings::sanitizeIdentityValue($field, $input[$field]) === null) {
+					$problems[] = Stackless_FluentCart_UUPD_Settings::identityError($field);
+				}
+			}
 			if (($input['menu_placement'] ?? '') === 'submenu' && ($input['mode'] ?? '') !== 'inline'
 				&& ($input['menu_parent'] ?? '') === 'custom' && !self::validCustomParent($input['menu_parent_custom'] ?? '')) {
 				$problems[] = __('Enter a valid custom parent admin menu slug in the UUPD code generator.', 'stackless-fluentcart-uupd-bridge');
@@ -102,8 +108,9 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		if (is_array($product_config)) $config = array_merge($config, $product_config);
 		$name = (string) get_the_title($product_id);
 		$slug = (string) ($config['slug'] ?? '');
-		$defaults = [
-			'vendor' => 'fluentcart',
+		// Keep inherited fields empty in product metadata. Never persist a copy
+		// of the global value, so later global edits reach inheriting products.
+		$defaults = array_fill_keys(array_keys(Stackless_FluentCart_UUPD_Settings::identityDefaults()), '') + [
 			'slug' => $slug,
 			'version' => (string) (($config['version'] ?? '') ?: '1.0.0'),
 			'license_key_transport' => class_exists('Stackless_FluentCart_UUPD_Settings') && Stackless_FluentCart_UUPD_Settings::get('generator_transport') === 'header' ? 'header' : 'query',
@@ -132,8 +139,9 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		if (!self::can($product_id)) wp_die(esc_html__('You cannot generate code for this FluentCart product.', 'stackless-fluentcart-uupd-bridge'), '', ['response' => 403]);
 		$values = self::defaults($product_id, $product_config);
 		$nonce = wp_create_nonce(self::AJAX . '_' . $product_id);
-		$fields = [
-			'vendor' => __('Vendor / namespace', 'stackless-fluentcart-uupd-bridge'),
+		$global = Stackless_FluentCart_UUPD_Settings::get();
+		$identity_fields = Stackless_FluentCart_UUPD_Settings::identityLabels();
+		$fields = $identity_fields + [
 			'slug' => __('GT Extensions software slug', 'stackless-fluentcart-uupd-bridge'),
 			'version' => __('Current version', 'stackless-fluentcart-uupd-bridge'),
 			'license_key_transport' => __('Updater license-key transport', 'stackless-fluentcart-uupd-bridge'),
@@ -159,7 +167,10 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			$show_custom = $values['menu_parent'] === 'custom' && $values['menu_placement'] === 'submenu' && $values['mode'] !== 'inline';
 			$row_attributes = $field === 'menu_parent_custom' ? ' id="stackless-fc-uupd-custom-parent-row"' . ($show_custom ? '' : ' hidden') : '';
 			echo '<tr' . $row_attributes . '><th><label for="' . esc_attr($id) . '">' . esc_html($label) . '</label></th><td>';
-			if ($field === 'type') {
+			if (isset($identity_fields[$field])) {
+				echo '<input class="regular-text code" name="uupd[' . esc_attr($field) . ']" id="' . esc_attr($id) . '" type="text" data-field="' . esc_attr($field) . '" value="' . esc_attr($value) . '" placeholder="' . esc_attr($global[$field]) . '" spellcheck="false">';
+				echo '<p class="description">' . esc_html__('Leave blank to inherit the global default:', 'stackless-fluentcart-uupd-bridge') . ' <code>' . esc_html($global[$field]) . '</code></p>';
+			} elseif ($field === 'type') {
 				echo '<select id="' . esc_attr($id) . '" data-field="' . esc_attr($field) . '" disabled><option value="plugin"' . selected($value, 'plugin', false) . '>Plugin</option><option value="theme"' . selected($value, 'theme', false) . '>Theme</option></select>';
 			} elseif ($field === 'mode') {
 				echo '<select name="uupd[' . esc_attr($field) . ']" id="' . esc_attr($id) . '" data-field="' . esc_attr($field) . '"><option value="both"' . selected($value, 'both', false) . '>Admin page and inline box</option><option value="menu"' . selected($value, 'menu', false) . '>Admin page only</option><option value="inline"' . selected($value, 'inline', false) . '>Inline box only</option></select>';
@@ -201,7 +212,18 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		$native = $config_class::read($product_id);
 		$slug = sanitize_title((string) ($native['slug'] ?? ''));
 		if ($slug === '') wp_send_json_error(__('Set and save the Software slug in GT Extensions → Software Licensing → Updates before generating code.', 'stackless-fluentcart-uupd-bridge'), 400);
-		$vendor = sanitize_key(str_replace('-', '_', sanitize_text_field(wp_unslash($_POST['vendor'] ?? 'fluentcart')))) ?: 'fluentcart';
+		$global = Stackless_FluentCart_UUPD_Settings::get();
+		$local = self::defaults($product_id, $native);
+		$identity = [];
+		foreach (Stackless_FluentCart_UUPD_Settings::identityDefaults() as $field => $default) {
+			$raw = array_key_exists($field, $_POST) ? wp_unslash($_POST[$field]) : $local[$field];
+			$value = Stackless_FluentCart_UUPD_Settings::sanitizeIdentityValue($field, $raw);
+			if ($value === null) wp_send_json_error(Stackless_FluentCart_UUPD_Settings::identityError($field), 400);
+			$identity[$field] = $value === '' ? $global[$field] : $value;
+		}
+		$vendor = $identity['vendor'];
+		$updater_class = '\\' . $identity['updater_namespace'] . '\\' . $identity['updater_class'];
+		$ui_class = '\\' . $identity['ui_namespace'] . '\\' . $identity['ui_class'];
 		$type = ($native['software_type'] ?? 'plugin') === 'theme' ? 'theme' : 'plugin';
 		$mode = sanitize_key(wp_unslash($_POST['mode'] ?? 'both'));
 		$license_key_transport = sanitize_key(wp_unslash($_POST['license_key_transport'] ?? 'query')) === 'header' ? 'header' : 'query';
@@ -241,19 +263,19 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		$boot .= "add_action( 'plugins_loaded', static function () {\n";
 		$boot .= "    require_once __DIR__ . " . $q('/' . $updater_path) . ";\n";
 		$boot .= "    require_once __DIR__ . " . $q('/' . $ui_path) . ";\n\n";
-		$boot .= "    \\UUPD\\UI\\License\\V1\\UUPD_License_UI::register( [\n";
+		$boot .= "    " . $ui_class . "::register( [\n";
 		foreach (['vendor' => 'VENDOR', 'slug' => 'SLUG', 'item_id' => 'ITEM_ID', 'plugin_name' => 'NAME', 'license_server' => 'SERVER_BASE', 'metadata_base' => 'METADATA_URL', 'menu_slug' => 'MENU_SLUG'] as $field => $key) $boot .= "        '" . $field . "' => " . $base . '_' . $key . ",\n";
 		$boot .= "        'menu_parent' => " . ($creates_menu ? ($placement === 'top' ? "'top_level'" : $q($parent)) : 'false') . ",\n";
 		if (!$creates_menu) $boot .= "        'return_url' => admin_url( " . $q($return_path) . " ),\n";
 		$boot .= "        'page_title' => " . ($page_title !== '' ? $q($page_title) : $base . "_NAME . ' License Settings'") . ",\n";
 		$boot .= "        'menu_title' => " . ($menu_title !== '' ? $q($menu_title) : $base . "_NAME . ' License'") . ",\n";
 		$boot .= "        'capability' => 'manage_options',\n    ] );\n\n";
-		$boot .= "    \\UUPD\\V2\\UUPD_Updater_V2::register( [\n";
+		$boot .= "    " . $updater_class . "::register( [\n";
 		$boot .= "        'vendor' => " . $base . "_VENDOR,\n        'slug' => " . $base . "_SLUG,\n        'name' => " . $base . "_NAME,\n        'version' => " . $base . "_VERSION,\n        'mode' => 'json',\n        'server' => " . $base . "_METADATA_URL,\n        'license_key_transport' => " . var_export($license_key_transport, true) . ",\n";
 		if ($type === 'theme') $boot .= "        'real_slug' => " . $base . "_SLUG,\n";
 		else $boot .= "        'plugin_file' => plugin_basename( " . $base . "_MAIN_FILE ),\n";
 		$boot .= "    ] );\n}, 1 );\n";
-		$inline = '\\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( ' . $base . "_SLUG, " . $base . "_VENDOR );\n";
+		$inline = $ui_class . '::render_box_for( ' . $base . "_SLUG, " . $base . "_VENDOR );\n";
 		wp_send_json_success(['constants' => $constants, 'bootloader' => $boot, 'inline' => $inline, 'help' => 'Constants go in the client plugin main file. The bootloader loads the two include files and registers licensing/updates. The selected key transport applies to updater metadata requests. Put the inline snippet inside the settings-page callback where the license box should appear.']);
 	}
 
@@ -261,8 +283,12 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		$input = is_array($input) ? $input : [];
 		$parent = self::parentMenuChoice($input['menu_parent'] ?? $defaults['menu_parent']);
 		$custom_parent = $input['menu_parent_custom'] ?? ($defaults['menu_parent_custom'] ?? '');
-		return [
-			'vendor' => sanitize_key(str_replace('-', '_', sanitize_text_field($input['vendor'] ?? $defaults['vendor']))) ?: $defaults['vendor'],
+		$identity = [];
+		foreach (Stackless_FluentCart_UUPD_Settings::identityDefaults() as $field => $default) {
+			$value = Stackless_FluentCart_UUPD_Settings::sanitizeIdentityValue($field, array_key_exists($field, $input) ? $input[$field] : ($defaults[$field] ?? ''));
+			$identity[$field] = $value === null ? ($defaults[$field] ?? '') : $value;
+		}
+		return $identity + [
 			'slug' => sanitize_title(sanitize_text_field($input['slug'] ?? $defaults['slug'])),
 			'version' => sanitize_text_field($input['version'] ?? $defaults['version']),
 			'license_key_transport' => ($input['license_key_transport'] ?? $defaults['license_key_transport']) === 'header' ? 'header' : 'query',

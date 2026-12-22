@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Stackless FluentCart UUPD Bridge
  * Description: Exposes the UUPD license and release routes for Stackless FluentCart licensing.
- * Version: 1.1.1
+ * Version: 1.1.2
  * Requires PHP: 8.1
  * License: GPL-2.0-or-later
  */
