@@ -21,23 +21,30 @@ if ( ! function_exists( 'uupd_compat_register_transport_option' ) ) {
         register_setting( 'uupd_compat_transport', 'uupd_allow_query_license_key', [
             'type' => 'string', 'default' => '1', 'sanitize_callback' => static function ( $value ) { return '1' === (string) $value ? '1' : '0'; },
         ] );
+        register_setting('uupd_compat_transport','stackless_edd_global_vendor',['type'=>'string','default'=>'myvendor','sanitize_callback'=>static function($value){$value=sanitize_key(str_replace('-','_',trim((string)$value)));return $value!==''?$value:'myvendor';}]);
+        foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) {
+            register_setting('uupd_compat_transport', 'stackless_edd_global_'.$field, ['type'=>'string','default'=>$default,'sanitize_callback'=>static function($value) use ($default) { $value=trim((string)$value); if($value==='')return $default; foreach(explode('\\',ltrim($value,'\\')) as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return $default; return $value; }]);
+        }
     }
 }
 if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
     function uupd_compat_register_transport_settings() {
-        add_options_page( 'UUPD Key Transport', 'UUPD Key Transport', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
+        add_options_page( 'UUPD Settings', 'UUPD Settings', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
     }
 }
 if ( ! function_exists( 'uupd_compat_render_transport_settings' ) ) {
     function uupd_compat_render_transport_settings() {
         if ( ! current_user_can( 'manage_options' ) ) { return; }
         ?>
-        <div class="wrap"><h1><?php esc_html_e( 'UUPD Key Transport' ); ?></h1>
+        <div class="wrap"><h1><?php esc_html_e( 'UUPD Settings' ); ?></h1>
         <p><?php esc_html_e( 'Legacy URL query keys are enabled by default for backwards compatibility. Disable them after clients have moved to Authorization: Bearer.' ); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields( 'uupd_compat_transport' ); ?>
             <input type="hidden" name="uupd_allow_query_license_key" value="0">
             <label><input type="checkbox" name="uupd_allow_query_license_key" value="1" <?php checked( get_option( 'uupd_allow_query_license_key', '1' ), '1' ); ?>> <?php esc_html_e( 'Accept licence keys from the legacy key query parameter' ); ?></label>
+            <h2><?php esc_html_e('Global vendor'); ?></h2><p><label><?php esc_html_e('Vendor slug'); ?><br><input class="regular-text" name="stackless_edd_global_vendor" value="<?php echo esc_attr(get_option('stackless_edd_global_vendor','myvendor')); ?>"></label></p>
+            <h2><?php esc_html_e('Global updater and license UI classes'); ?></h2><p><?php esc_html_e('Download fields inherit these values when blank and can override them independently.'); ?></p>
+            <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; ?><p><label><?php echo esc_html($label); ?><br><input class="regular-text code" name="stackless_edd_global_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_option('stackless_edd_global_'.$field,$default)); ?>"></label></p><?php endforeach; ?>
             <?php submit_button(); ?>
         </form></div>
         <?php
@@ -179,7 +186,7 @@ final class Stackless_EDD_UUPD_Bridge {
         add_meta_box('stackless-edd-uupd','UUPD Loader & Release Artwork',[__CLASS__,'panel'],'download','normal','default');
     }
     public static function metabox() { self::fallback_metabox(); }
-    private static function fields() {return ['vendor','software_slug','type','mode','menu_placement','menu_parent','menu_slug','return_path','menu_title','page_title','updater_path','ui_path','icon_1x','icon_2x','banner_low','banner_high'];}
+    private static function fields() {return ['vendor','software_slug','type','mode','menu_placement','menu_parent','menu_slug','return_path','menu_title','page_title','updater_path','ui_path','updater_namespace','updater_class','ui_namespace','ui_class','icon_1x','icon_2x','banner_low','banner_high'];}
     private static function parent_options() {
         return [
             'options-general.php'=>'Settings', 'tools.php'=>'Tools', 'plugins.php'=>'Plugins',
@@ -197,17 +204,18 @@ final class Stackless_EDD_UUPD_Bridge {
     private static function default_values($post) {
         $name = $post && $post->post_title ? $post->post_title : 'My Software';
         $slug = $post ? sanitize_title($post->post_title) : 'my-software';
-        return ['vendor'=>'myvendor','type'=>'plugin','mode'=>'both','menu_placement'=>'submenu',
+        return ['vendor'=>get_option('stackless_edd_global_vendor','myvendor'),'type'=>'plugin','mode'=>'both','menu_placement'=>'submenu',
             'menu_parent'=>'options-general.php','menu_slug'=>$slug.'-license','return_path'=>'',
             'menu_title'=>$name.' License','page_title'=>$name.' License Settings',
             'updater_path'=>'inc/updater.php','ui_path'=>'inc/class-uupd-license-ui.php',
+            'updater_namespace'=>get_option('stackless_edd_global_updater_namespace','UUPD\\V2'),'updater_class'=>get_option('stackless_edd_global_updater_class','UUPD_Updater_V2'),'ui_namespace'=>get_option('stackless_edd_global_ui_namespace','UUPD\\UI\\License\\V1'),'ui_class'=>get_option('stackless_edd_global_ui_class','UUPD_License_UI'),
             'software_slug'=>self::resolved_slug($post ? $post->ID : 0)];
     }
     public static function panel($post) {
         if (!current_user_can('edit_post',$post->ID)) return;
         wp_nonce_field('stackless_edd_uupd_save','stackless_edd_uupd_nonce');
         $defaults=self::default_values($post);
-        $labels=['vendor'=>'Vendor / namespace','software_slug'=>'UUPD software slug (must match EDD licensing)','type'=>'Software type','mode'=>'Licence UI display','menu_placement'=>'Licence page placement','menu_parent'=>'Parent admin menu','menu_slug'=>'Licence menu slug','return_path'=>'Existing page return path (admin-relative)','menu_title'=>'Admin menu title','page_title'=>'Page heading','updater_path'=>'Updater PHP include path','ui_path'=>'Licence UI PHP include path','icon_1x'=>'Plugin icon (128 × 128) URL','icon_2x'=>'Plugin icon (256 × 256) URL','banner_low'=>'Plugin banner (772 × 250) URL','banner_high'=>'Plugin banner (1544 × 500) URL'];
+        $labels=['vendor'=>'Vendor / namespace','software_slug'=>'UUPD software slug (must match EDD licensing)','type'=>'Software type','mode'=>'Licence UI display','menu_placement'=>'Licence page placement','menu_parent'=>'Parent admin menu','menu_slug'=>'Licence menu slug','return_path'=>'Existing page return path (admin-relative)','menu_title'=>'Admin menu title','page_title'=>'Page heading','updater_path'=>'Updater PHP include path','ui_path'=>'Licence UI PHP include path','updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class','icon_1x'=>'Plugin icon (128 × 128) URL','icon_2x'=>'Plugin icon (256 × 256) URL','banner_low'=>'Plugin banner (772 × 250) URL','banner_high'=>'Plugin banner (1544 × 500) URL'];
         $choices=['type'=>['plugin'=>'WordPress plugin','theme'=>'WordPress theme'],
             'mode'=>['both'=>'Both: admin page + inline box','menu'=>'Dedicated admin page only','inline'=>'Inline box only (existing page)'],
             'menu_placement'=>['submenu'=>'Create a submenu','top'=>'Create a top-level menu','existing'=>'Use an existing page (no new menu)']];
@@ -216,6 +224,9 @@ final class Stackless_EDD_UUPD_Bridge {
         foreach(self::fields() as $field) {
             $saved=get_post_meta($post->ID,self::META_PREFIX.$field,true);
             $val=($saved==='' && isset($defaults[$field])) ? $defaults[$field] : (string)$saved;
+            if ($field==='vendor' && $val==='myvendor') $val=$defaults['vendor'];
+            $legacy_identity=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'];
+            if (isset($legacy_identity[$field]) && $val===$legacy_identity[$field]) $val=$defaults[$field];
             $is_url=strpos($field,'icon_')===0 || strpos($field,'banner_')===0;
             if ($field==='software_slug' && ($val==='' || $val==='set-software-slug')) $val=self::resolved_slug($post->ID);
             echo '<p class="stackless-edd-field" data-field="'.esc_attr($field).'"><label for="stackless_edd_uupd_'.esc_attr($field).'"><strong>'.esc_html($labels[$field]).'</strong></label><br>';
@@ -326,13 +337,13 @@ final class Stackless_EDD_UUPD_Bridge {
     }
     public static function save($id,$post) {
         if(wp_is_post_revision($id)||!isset($_POST['stackless_edd_uupd_nonce'])||!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['stackless_edd_uupd_nonce'])),'stackless_edd_uupd_save')||!current_user_can('edit_post',$id))return;
-        foreach(self::fields() as $field){$key=self::META_PREFIX.$field;if(!isset($_POST[$key])||!is_scalar($_POST[$key]))continue;$v=sanitize_text_field(wp_unslash($_POST[$key]));if(strpos($field,'icon_')===0||strpos($field,'banner_')===0)$v=esc_url_raw($v,['https']);if($field==='software_slug')$v=sanitize_title($v);if($field==='vendor')$v=sanitize_key(str_replace('-','_',$v));if($field==='menu_slug')$v=sanitize_key($v);if($field==='menu_parent')$v=self::safe_menu_parent($v);if(in_array($field,['updater_path','ui_path'],true))$v=self::safe_path($v,$field==='updater_path'?'inc/updater.php':'inc/class-uupd-license-ui.php');update_post_meta($id,$key,$v);}
+        foreach(self::fields() as $field){$key=self::META_PREFIX.$field;if(!isset($_POST[$key])||!is_scalar($_POST[$key]))continue;$v=sanitize_text_field(wp_unslash($_POST[$key]));if(strpos($field,'icon_')===0||strpos($field,'banner_')===0)$v=esc_url_raw($v,['https']);if($field==='software_slug')$v=sanitize_title($v);if($field==='vendor')$v=sanitize_key(str_replace('-','_',$v));if($field==='menu_slug')$v=sanitize_key($v);if($field==='menu_parent')$v=self::safe_menu_parent($v);if(in_array($field,['updater_path','ui_path'],true))$v=self::safe_path($v,$field==='updater_path'?'inc/updater.php':'inc/class-uupd-license-ui.php');if(in_array($field,['updater_namespace','ui_namespace','updater_class','ui_class'],true))$v=self::safe_php_name($v,strpos($field,'namespace')!==false);update_post_meta($id,$key,$v);}
     }
     public static function preview() {
         check_ajax_referer('stackless_edd_uupd_preview','nonce');$id=absint($_POST['download_id']??0);
         if(!$id||get_post_type($id)!=='download'||!current_user_can('edit_post',$id))wp_send_json_error('Not permitted',403);
         $p=[];foreach(self::fields() as $field)$p[$field]=sanitize_text_field(wp_unslash($_POST[$field]??''));
-        wp_send_json_success(self::loader_parts($id,$p['vendor'],$p['software_slug'],$p['type'],$p['mode'],$p['menu_parent'],$p['updater_path'],$p['ui_path'],$p['menu_placement'],$p['menu_slug'],$p['menu_title'],$p['page_title'],$p['return_path']));
+        wp_send_json_success(self::loader_parts($id,$p['vendor'],$p['software_slug'],$p['type'],$p['mode'],$p['menu_parent'],$p['updater_path'],$p['ui_path'],$p['menu_placement'],$p['menu_slug'],$p['menu_title'],$p['page_title'],$p['return_path'],$p['updater_namespace'],$p['updater_class'],$p['ui_namespace'],$p['ui_class']));
     }
     public static function version_artwork($data,$license,$download_id){return self::artwork($data,$download_id);}
     public static function artwork($data,$download_id){
@@ -340,7 +351,7 @@ final class Stackless_EDD_UUPD_Bridge {
         foreach(['icon_1x'=>['icons','1x'],'icon_2x'=>['icons','2x'],'banner_low'=>['banners','low'],'banner_high'=>['banners','high']] as $key=>$dest){$url=get_post_meta((int)$download_id,self::META_PREFIX.$key,true);if($url){if(!isset($data[$dest[0]])||!is_array($data[$dest[0]]))$data[$dest[0]]=[];$data[$dest[0]][$dest[1]]=esc_url_raw($url);}}
         return $data;
     }
-    private static function loader_parts($product_id, $vendor, $software_slug, $type, $mode, $menu_parent, $updater_path = 'inc/updater.php', $ui_path = 'inc/class-uupd-license-ui.php', $placement = 'submenu', $target_slug = '', $menu_title = '', $page_title = '', $return_path = '') {
+    private static function loader_parts($product_id, $vendor, $software_slug, $type, $mode, $menu_parent, $updater_path = 'inc/updater.php', $ui_path = 'inc/class-uupd-license-ui.php', $placement = 'submenu', $target_slug = '', $menu_title = '', $page_title = '', $return_path = '', $updater_namespace='UUPD\\V2', $updater_class='UUPD_Updater_V2', $ui_namespace='UUPD\\UI\\License\\V1', $ui_class='UUPD_License_UI') {
         $product = get_post($product_id);
         $name = $product ? $product->post_title : 'My Software';
         $slug = sanitize_title((string)$software_slug);
@@ -371,6 +382,7 @@ final class Stackless_EDD_UUPD_Bridge {
         }
         $menu_title = sanitize_text_field($menu_title);
         $page_title = sanitize_text_field($page_title);
+        $updater_fqcn='\\'.self::safe_php_name($updater_namespace,true).'\\'.self::safe_php_name($updater_class,false); $ui_fqcn='\\'.self::safe_php_name($ui_namespace,true,'UUPD\\UI\\License\\V1').'\\'.self::safe_php_name($ui_class,false,'UUPD_License_UI');
         $resolved_parent = $placement === 'top' ? 'top_level' : $menu_parent;
         $creates_menu = $placement !== 'existing';
         $base = 'UUPD_STACKLESS_' . strtoupper(preg_replace('/[^A-Za-z0-9_]/', '_', $vendor . '_' . $slug . '_' . $product_id));
@@ -404,7 +416,7 @@ final class Stackless_EDD_UUPD_Bridge {
         $boot .= "add_action( '" . $hook . "', static function () {\n";
         $boot .= "    require_once " . $root . " . " . $q("/" . self::safe_path($updater_path, "inc/updater.php")) . ";\n";
         $boot .= "    require_once " . $root . " . " . $q("/" . self::safe_path($ui_path, "inc/class-uupd-license-ui.php")) . ";\n\n";
-        $boot .= "    \\UUPD\\UI\\License\\V1\\UUPD_License_UI::register( [\n";
+        $boot .= "    " . $ui_fqcn . "::register( [\n";
         foreach (['vendor'=>'VENDOR','slug'=>'SLUG','item_id'=>'ITEM_NUMBER','plugin_name'=>'FRIENDLY_NAME','license_server'=>'SERVER_BASE'] as $key=>$ck) {
             $boot .= "        '" . $key . "' => " . $C($ck) . ",\n";
         }
@@ -418,7 +430,7 @@ final class Stackless_EDD_UUPD_Bridge {
         $boot .= "        'menu_title' => " . ($menu_title !== '' ? $q($menu_title) : $C('FRIENDLY_NAME') . " . ' License'") . ",\n";
         $boot .= "        'capability' => 'manage_options',\n";
         $boot .= "    ] );\n\n";
-        $boot .= "    \\UUPD\\V2\\UUPD_Updater_V2::register( [\n";
+        $boot .= "    " . $updater_fqcn . "::register( [\n";
         $boot .= "        'vendor' => " . $C('VENDOR') . ",\n";
         $boot .= "        'slug' => " . $C('SLUG') . ",\n";
         $boot .= "        'name' => " . $C('FRIENDLY_NAME') . ",\n";
@@ -438,7 +450,7 @@ final class Stackless_EDD_UUPD_Bridge {
         $boot .= "    \$key = defined( \$constant_name ) ? constant( \$constant_name ) : ( \$option['license_key'] ?? '' );\n";
         $boot .= "    if ( is_string( \$key ) && \$key !== '' && ( \$option['status'] ?? '' ) === 'active' ) { \$headers['Authorization'] = 'Bearer ' . \$key; }\n";
         $boot .= "    return \$headers;\n} );\n";
-        $inline = "\\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( " . $C('SLUG') . ", " . $C('VENDOR') . " );\n";
+        $inline = $ui_fqcn . "::render_box_for( " . $C('SLUG') . ", " . $C('VENDOR') . " );\n";
         return ['constants'=>$const, 'bootloader'=>$boot, 'inline'=>$inline];
     }
 
@@ -458,6 +470,11 @@ final class Stackless_EDD_UUPD_Bridge {
         $path = ltrim($path, './');
         if ($path === '' || strpos($path, '..') !== false || strpos($path, ':') !== false || !preg_match('~^[a-zA-Z0-9_./-]+\.php$~', $path)) { return $default; }
         return $path;
+    }
+    private static function safe_php_name($value,$namespace,$fallback='') {
+        if($fallback==='')$fallback=$namespace?'UUPD\\V2':'UUPD_Updater_V2'; $value=trim((string)$value," \\"); if($value==='')return $fallback;
+        foreach(explode('\\',$value) as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return $fallback;
+        return $value;
     }
 
 }

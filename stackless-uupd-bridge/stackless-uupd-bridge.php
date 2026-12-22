@@ -21,23 +21,30 @@ if ( ! function_exists( 'uupd_compat_register_transport_option' ) ) {
         register_setting( 'uupd_compat_transport', 'uupd_allow_query_license_key', [
             'type' => 'string', 'default' => '1', 'sanitize_callback' => static function ( $value ) { return '1' === (string) $value ? '1' : '0'; },
         ] );
+        register_setting('uupd_compat_transport','stackless_uupd_global_vendor',['type'=>'string','default'=>'myvendor','sanitize_callback'=>static function($value){$value=sanitize_key(str_replace('-','_',trim((string)$value)));return $value!==''?$value:'myvendor';}]);
+        foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) {
+            register_setting('uupd_compat_transport', 'stackless_uupd_global_'.$field, ['type'=>'string','default'=>$default,'sanitize_callback'=>static function($value) use ($field,$default) { $value=trim((string)$value); $namespace=strpos($field,'namespace')!==false; $parts=explode('\\', ltrim($value,'\\')); foreach($parts as $part) if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part)) return $default; return $value!==''?$value:$default; }]);
+        }
     }
 }
 if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
     function uupd_compat_register_transport_settings() {
-        add_options_page( 'UUPD Key Transport', 'UUPD Key Transport', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
+        add_options_page( 'UUPD Settings', 'UUPD Settings', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
     }
 }
 if ( ! function_exists( 'uupd_compat_render_transport_settings' ) ) {
     function uupd_compat_render_transport_settings() {
         if ( ! current_user_can( 'manage_options' ) ) { return; }
         ?>
-        <div class="wrap"><h1><?php esc_html_e( 'UUPD Key Transport' ); ?></h1>
+        <div class="wrap"><h1><?php esc_html_e( 'UUPD Settings' ); ?></h1>
         <p><?php esc_html_e( 'Legacy URL query keys are enabled by default for backwards compatibility. Disable them after clients use Authorization: Bearer.' ); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields( 'uupd_compat_transport' ); ?>
             <input type="hidden" name="uupd_allow_query_license_key" value="0">
             <label><input type="checkbox" name="uupd_allow_query_license_key" value="1" <?php checked( get_option( 'uupd_allow_query_license_key', '1' ), '1' ); ?>> <?php esc_html_e( 'Accept licence keys from the legacy metadata key query parameter' ); ?></label>
+            <h2><?php esc_html_e('Global vendor'); ?></h2><p><label><?php esc_html_e('Vendor slug'); ?><br><input class="regular-text" name="stackless_uupd_global_vendor" value="<?php echo esc_attr(get_option('stackless_uupd_global_vendor','myvendor')); ?>"></label></p>
+            <h2><?php esc_html_e('Global updater and license UI classes'); ?></h2><p><?php esc_html_e('Product fields inherit these values when blank and can override them independently.'); ?></p>
+            <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; $value=get_option('stackless_uupd_global_'.$field,$default); if(($field==='ui_namespace'&&$value==='UUPD\\V2')||($field==='ui_class'&&$value==='UUPD_Updater_V2'))$value=$default; ?><p><label><?php echo esc_html($label); ?><br><input class="regular-text code" name="stackless_uupd_global_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr($value); ?>"></label></p><?php endforeach; ?>
             <?php submit_button(); ?>
         </form></div>
         <?php
@@ -211,7 +218,17 @@ final class Stackless_UUPD_Bridge {
             $value = get_post_meta($id, Stackless_UUPD_Bridge::META_PREFIX . $key, true);
             return $value !== '' ? $value : $fallback;
         };
-        $vendor = $get('vendor', 'myvendor');
+        $identity_defaults = ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'];
+        $identity = static function($key) use ($get, $identity_defaults) {
+            $global=get_option('stackless_uupd_global_'.$key,$identity_defaults[$key]);
+            if (($key==='ui_namespace' && $global==='UUPD\\V2') || ($key==='ui_class' && $global==='UUPD_Updater_V2')) $global=$identity_defaults[$key];
+            $saved=$get($key,'');
+            // Earlier product panels could persist the updater defaults into the UI fields.
+            $misplaced_legacy_default = ($key==='ui_namespace' && $saved==='UUPD\\V2') || ($key==='ui_class' && $saved==='UUPD_Updater_V2');
+            return $saved==='' || $saved===$identity_defaults[$key] || $misplaced_legacy_default ? $global : $saved;
+        };
+        $vendor = $get('vendor', get_option('stackless_uupd_global_vendor', 'myvendor'));
+        if ($vendor === 'myvendor') { $vendor = get_option('stackless_uupd_global_vendor', 'myvendor'); }
         $type = $get('type', 'plugin');
         $mode = $get('mode', 'both');
         $parent = $get('menu_parent', 'options-general.php');
@@ -222,6 +239,10 @@ final class Stackless_UUPD_Bridge {
         $page_title = $get('page_title', '');
         $updater_path = $get('updater_path', 'inc/updater.php');
         $ui_path = $get('ui_path', 'inc/class-uupd-license-ui.php');
+        $updater_namespace = $identity('updater_namespace');
+        $updater_class = $identity('updater_class');
+        $ui_namespace = $identity('ui_namespace');
+        $ui_class = $identity('ui_class');
         echo '<div id="stackless_uupd_panel" class="panel woocommerce_options_panel"><div class="options_group">';
         echo '<p style="padding:12px">Configure <strong>Licensing</strong> first. Both snippets belong inside an existing PHP file (plugin main file or theme functions.php); neither contains an opening PHP tag. Changes below refresh the preview without saving.</p>';
         woocommerce_wp_text_input(['id' => self::META_PREFIX . 'vendor', 'label' => 'UUPD Vendor', 'value' => $vendor, 'description' => 'Stable vendor namespace, e.g. tdlab', 'desc_tip' => true]);
@@ -236,6 +257,9 @@ final class Stackless_UUPD_Bridge {
         echo '<p id="stackless-uupd-slug-warning" style="display:none;padding:0 12px;color:#b32d2e;font-weight:600">Existing page slug is required. Without it, activation links will point at the wrong page.</p>';
         woocommerce_wp_text_input(['id' => self::META_PREFIX . 'updater_path', 'label' => 'Updater include path', 'value' => $updater_path, 'description' => 'Path relative to the main plugin/theme directory; e.g. inc/updater.php', 'desc_tip' => true]);
         woocommerce_wp_text_input(['id' => self::META_PREFIX . 'ui_path', 'label' => 'Licence UI include path', 'value' => $ui_path, 'description' => 'Relative path, e.g. includes/licensing/class-uupd-license-ui.php', 'desc_tip' => true]);
+        foreach (['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $key=>$label) {
+            woocommerce_wp_text_input(['id'=>self::META_PREFIX.$key,'label'=>$label,'value'=>$identity($key),'description'=>'Global default is shown until you enter a product-specific override. Clear the field to inherit the global setting.','desc_tip'=>true]);
+        }
         $slug = get_post_meta($id, '_stackless_sl_slug', true);
         $enabled = get_post_meta($id, '_stackless_sl_enabled', true);
         if (!$slug || $enabled !== 'yes') {
@@ -244,7 +268,7 @@ final class Stackless_UUPD_Bridge {
         woocommerce_wp_checkbox(['id'=>'_stackless_uupd_bulk_enabled','label'=>'Optional release management','value'=>get_post_meta($id,'_stackless_uupd_bulk_enabled',true),'description'=>'Opt in for manual releases, release history and optional variation deployment. Off by default.']);
         woocommerce_wp_select(['id'=>'_stackless_uupd_release_scope','label'=>'Automatic deployment target','value'=>$get('release_scope','product'),'options'=>['product'=>'Product only (existing behaviour)','all_variations'=>'Product + all variations'],'description'=>'Used by the existing deploy.sh without changing its request.']);
         echo '<p style="padding:0 12px">Manual release scope and previous-purchaser grants are selected separately for each release. Automatic deployments never grant historic orders unless explicitly requested through the API.</p>';
-        $parts = self::loader_parts($id, $vendor, $type, $mode, $parent, $updater_path, $ui_path, $placement, $target_slug, $menu_title, $page_title);
+        $parts = self::loader_parts($id, $vendor, $type, $mode, $parent, $updater_path, $ui_path, $placement, $target_slug, $menu_title, $page_title, $updater_namespace, $updater_class, $ui_namespace, $ui_class);
         echo '<p style="padding:0 12px"><strong>Part 1 — Configuration constants</strong><br>Place near the top of your main plugin PHP file or theme functions.php, outside a function.</p>';
         echo '<p style="padding:0 12px"><textarea id="stackless-uupd-constants" readonly style="width:100%;height:265px;font-family:monospace" onclick="this.select()">' . esc_textarea($parts['constants']) . '</textarea></p>';
         echo '<p style="padding:0 12px"><strong>Part 2 — Bootloader</strong><br>Place after the constants in the same PHP file. Place the two UUPD source files in the paths configured above. Paths are relative to the plugin/theme root.</p>';
@@ -259,7 +283,7 @@ final class Stackless_UUPD_Bridge {
 jQuery(function($){
   let timer;
   const prefix="_stackless_uupd_";
-  const ids=["vendor","type","mode","menu_placement","menu_parent","menu_slug","menu_title","page_title","updater_path","ui_path"];
+  const ids=["vendor","type","mode","menu_placement","menu_parent","menu_slug","menu_title","page_title","updater_path","ui_path","updater_namespace","updater_class","ui_namespace","ui_class"];
   const panel=$("#stackless_uupd_panel");
   const field=k=>panel.find("#"+prefix+k);
   function sync(){
@@ -299,12 +323,13 @@ SCRIPT;
             $scope = sanitize_key(wp_unslash($_POST['_stackless_uupd_release_scope']));
             $product->update_meta_data('_stackless_uupd_release_scope', in_array($scope,['product','all_variations'],true) ? $scope : 'product');
         }
-        foreach (['vendor', 'type', 'mode', 'menu_placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'updater_path', 'ui_path', 'icon_1x', 'icon_2x', 'banner_low', 'banner_high'] as $field) {
+        foreach (['vendor', 'type', 'mode', 'menu_placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'updater_path', 'ui_path', 'icon_1x', 'icon_2x', 'banner_low', 'banner_high', 'updater_namespace','updater_class','ui_namespace','ui_class'] as $field) {
             $key = self::META_PREFIX . $field;
             if (!isset($_POST[$key]) || !is_scalar($_POST[$key])) { continue; }
             $value = sanitize_text_field(wp_unslash($_POST[$key]));
             if (in_array($field, ['icon_1x', 'icon_2x','banner_low','banner_high'], true)) { $value = esc_url_raw($value, ['https']); }
             if ($field === 'vendor') { $value = sanitize_key(str_replace('-', '_', $value)); }
+            if (in_array($field, ['updater_namespace','ui_namespace','updater_class','ui_class'], true)) { $value = self::safe_php_name($value, strpos($field,'namespace')!==false); }
             if ($field === 'type' && !in_array($value, ['plugin','theme'], true)) { $value = 'plugin'; }
             if ($field === 'mode' && !in_array($value, ['inline','menu','both'], true)) { $value = 'both'; }
             if ($field === 'menu_placement' && !in_array($value, ['existing','top','submenu'], true)) { $value = 'submenu'; }
@@ -331,10 +356,11 @@ SCRIPT;
         $page_title = sanitize_text_field(wp_unslash($_POST['page_title'] ?? ''));
         $updater = self::safe_path(sanitize_text_field(wp_unslash($_POST['updater_path'] ?? '')), 'inc/updater.php');
         $ui = self::safe_path(sanitize_text_field(wp_unslash($_POST['ui_path'] ?? '')), 'inc/class-uupd-license-ui.php');
-        wp_send_json_success(self::loader_parts($id, $vendor, $type, $mode, $parent, $updater, $ui, $placement, $target_slug, $menu_title, $page_title));
+        $un=self::safe_php_name(sanitize_text_field(wp_unslash($_POST['updater_namespace']??'UUPD\\V2')),true); $uc=self::safe_php_name(sanitize_text_field(wp_unslash($_POST['updater_class']??'UUPD_Updater_V2')),false); $uin=self::safe_php_name(sanitize_text_field(wp_unslash($_POST['ui_namespace']??'UUPD\\UI\\License\\V1')),true); $uic=self::safe_php_name(sanitize_text_field(wp_unslash($_POST['ui_class']??'UUPD_License_UI')),false);
+        wp_send_json_success(self::loader_parts($id, $vendor, $type, $mode, $parent, $updater, $ui, $placement, $target_slug, $menu_title, $page_title, $un, $uc, $uin, $uic));
     }
 
-    private static function loader_parts($product_id, $vendor, $type, $mode, $menu_parent, $updater_path = 'inc/updater.php', $ui_path = 'inc/class-uupd-license-ui.php', $placement = 'submenu', $target_slug = '', $menu_title = '', $page_title = '') {
+    private static function loader_parts($product_id, $vendor, $type, $mode, $menu_parent, $updater_path = 'inc/updater.php', $ui_path = 'inc/class-uupd-license-ui.php', $placement = 'submenu', $target_slug = '', $menu_title = '', $page_title = '', $updater_namespace='UUPD\\V2', $updater_class='UUPD_Updater_V2', $ui_namespace='UUPD\\UI\\License\\V1', $ui_class='UUPD_License_UI') {
         $product = function_exists('wc_get_product') ? wc_get_product($product_id) : null;
         $name = $product ? $product->get_name() : 'My Software';
         $slug = sanitize_key((string)get_post_meta($product_id, '_stackless_sl_slug', true));
@@ -350,6 +376,7 @@ SCRIPT;
         $target_slug = sanitize_key($target_slug);
         $menu_title = sanitize_text_field($menu_title);
         $page_title = sanitize_text_field($page_title);
+        $updater_fqcn='\\'.self::safe_php_name($updater_namespace,true).'\\'.self::safe_php_name($updater_class,false); $ui_fqcn='\\'.self::safe_php_name($ui_namespace,true,'UUPD\\UI\\License\\V1').'\\'.self::safe_php_name($ui_class,false,'UUPD_License_UI');
         $resolved_parent = $placement === 'top' ? 'top_level' : $menu_parent;
         $creates_menu = $placement !== 'existing';
         $base = 'UUPD_STACKLESS_' . strtoupper(preg_replace('/[^A-Za-z0-9_]/', '_', $vendor . '_' . $slug . '_' . $product_id));
@@ -372,7 +399,7 @@ SCRIPT;
         $boot .= "add_action( '" . $hook . "', static function () {\n";
         $boot .= "    require_once " . $root . " . " . $q("/" . self::safe_path($updater_path, "inc/updater.php")) . ";\n";
         $boot .= "    require_once " . $root . " . " . $q("/" . self::safe_path($ui_path, "inc/class-uupd-license-ui.php")) . ";\n\n";
-        $boot .= "    \\UUPD\\UI\\License\\V1\\UUPD_License_UI::register( [\n";
+        $boot .= "    " . $ui_fqcn . "::register( [\n";
         foreach (['vendor'=>'VENDOR','slug'=>'SLUG','item_id'=>'ITEM_NUMBER','plugin_name'=>'FRIENDLY_NAME','license_server'=>'SERVER_BASE'] as $key=>$ck) {
             $boot .= "        '" . $key . "' => " . $C($ck) . ",\n";
         }
@@ -401,7 +428,7 @@ SCRIPT;
             $boot .= "        } );\n";
             $boot .= "        return false;\n    }, 10, 2 );\n\n";
         }
-        $boot .= "    \\UUPD\\V2\\UUPD_Updater_V2::register( [\n";
+        $boot .= "    " . $updater_fqcn . "::register( [\n";
         $boot .= "        'vendor' => " . $C('VENDOR') . ",\n";
         $boot .= "        'slug' => " . $C('SLUG') . ",\n";
         $boot .= "        'name' => " . $C('FRIENDLY_NAME') . ",\n";
@@ -421,8 +448,15 @@ SCRIPT;
         $boot .= "    \$key = defined( \$constant_name ) ? constant( \$constant_name ) : ( \$option['license_key'] ?? '' );\n";
         $boot .= "    if ( is_string( \$key ) && \$key !== '' && ( \$option['status'] ?? '' ) === 'active' ) { \$headers['Authorization'] = 'Bearer ' . \$key; }\n";
         $boot .= "    return \$headers;\n} );\n";
-        $inline = "\\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( " . $C('SLUG') . ", " . $C('VENDOR') . " );\n";
+        $inline = $ui_fqcn . "::render_box_for( " . $C('SLUG') . ", " . $C('VENDOR') . " );\n";
         return ['constants'=>$const, 'bootloader'=>$boot, 'inline'=>$inline];
+    }
+
+    private static function safe_php_name($value, $namespace, $fallback = '') {
+        if ($fallback === '') $fallback = $namespace ? 'UUPD\\V2' : 'UUPD_Updater_V2';
+        $value=trim((string)$value," \\"); if ($value==='') return $fallback;
+        $parts=explode('\\',$value); foreach($parts as $part) if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part)) return $fallback;
+        return implode('\\',$parts);
     }
 
     /** Validate WP core menu parents and custom plugin parent slugs. */
