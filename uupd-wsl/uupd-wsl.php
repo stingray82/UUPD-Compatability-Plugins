@@ -44,14 +44,14 @@ if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
 }
 if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
     function uupd_compat_register_transport_settings() {
-        add_options_page( 'UUPD Key Transport', 'UUPD Key Transport', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
+        add_options_page( 'UUPD Settings', 'UUPD Settings', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
     }
 }
 if ( ! function_exists( 'uupd_compat_render_transport_settings' ) ) {
     function uupd_compat_render_transport_settings() {
         if ( ! current_user_can( 'manage_options' ) ) { return; }
         ?>
-        <div class="wrap"><h1><?php esc_html_e( 'UUPD Key Transport' ); ?></h1>
+        <div class="wrap"><h1><?php esc_html_e( 'UUPD Settings' ); ?></h1>
         <p><?php esc_html_e( 'Legacy URL query keys are enabled by default for backwards compatibility. Disable them after clients have moved to Authorization: Bearer.' ); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields( 'uupd_compat_transport' ); ?>
@@ -824,6 +824,10 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
                 } else {
                     update_option( self::OPTION_VENDOR, $vendor, false );
                 }
+                foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) {
+                    $value=isset($_POST['uupd_wsl_'.$field])?sanitize_text_field(wp_unslash($_POST['uupd_wsl_'.$field])):$default;
+                    if(trim($value)==='')delete_option('uupd_wsl_'.$field);elseif(self::valid_php_identifier($value,strpos($field,'namespace')!==false))update_option('uupd_wsl_'.$field,$value,false);
+                }
 
                 echo '<div class="notice notice-success is-dismissible"><p>Vendor saved.</p></div>';
             }
@@ -843,6 +847,9 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
                                 <p class="description">Used in generated bootloader constants and vendor-aware UI/updater registration.</p>
                             </td>
                         </tr>
+                        <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; ?>
+                        <tr><th scope="row"><label for="uupd_wsl_<?php echo esc_attr($field); ?>"><?php echo esc_html($label); ?></label></th><td><input class="regular-text code" id="uupd_wsl_<?php echo esc_attr($field); ?>" name="uupd_wsl_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_option('uupd_wsl_'.$field,$default)); ?>" /></td></tr>
+                        <?php endforeach; ?>
                     </table>
                     <?php submit_button( 'Save vendor' ); ?>
                 </form>
@@ -854,7 +861,7 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
         /** Select a WSL product and generate snippets using the same builders as the former table buttons. */
         protected static function render_generator_panel() {
             $post_type = self::get_product_post_type();
-            $selected  = isset( $_GET['uupd_wsl_product'] ) ? absint( wp_unslash( $_GET['uupd_wsl_product'] ) ) : 0;
+            $selected  = isset( $_POST['uupd_wsl_product'] ) ? absint( wp_unslash( $_POST['uupd_wsl_product'] ) ) : ( isset( $_GET['uupd_wsl_product'] ) ? absint( wp_unslash( $_GET['uupd_wsl_product'] ) ) : 0 );
             $products  = get_posts( [
                 'post_type'      => $post_type,
                 'post_status'    => [ 'publish', 'draft', 'private', 'future' ],
@@ -863,6 +870,11 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
                 'order'          => 'ASC',
             ] );
             $product = $selected ? self::resolve_product( '', (string) $selected ) : [];
+            $identity_defaults=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'];
+            if ($product) {
+                if (isset($_POST['uupd_wsl_product_identity_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['uupd_wsl_product_identity_nonce'])),'uupd_wsl_product_identity') && current_user_can('manage_options')) { foreach($identity_defaults as $field=>$default) { $value=isset($_POST['uupd_wsl_local_'.$field])?trim(sanitize_text_field(wp_unslash($_POST['uupd_wsl_local_'.$field]))):''; if($value==='' ) delete_post_meta($selected,'_uupd_wsl_'.$field); elseif(self::valid_php_identifier($value,strpos($field,'namespace')!==false)) update_post_meta($selected,'_uupd_wsl_'.$field,$value); } }
+                foreach($identity_defaults as $field=>$default) { $local=get_post_meta($selected,'_uupd_wsl_'.$field,true); $product[$field]=$local!==''?$local:get_option('uupd_wsl_'.$field,$default); }
+            }
             $valid = $selected && ! empty( $product['slug'] ) && (int) ( $product['item_id'] ?? 0 ) === $selected;
             ?>
             <div class="postbox" style="padding:16px 20px;max-width:900px;margin-top:18px">
@@ -883,7 +895,9 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
                 </form>
                 <?php if ( $selected && ! $valid ) : ?>
                     <div class="notice notice-error inline"><p>That WSL product could not be resolved. Select an available product.</p></div>
-                <?php elseif ( $valid ) :
+                <?php elseif ( $valid ) : ?>
+                    <form method="post" class="uupd-wsl-product-identity"><?php wp_nonce_field('uupd_wsl_product_identity','uupd_wsl_product_identity_nonce'); ?><input type="hidden" name="uupd_wsl_product" value="<?php echo esc_attr($selected); ?>"><h3>Product class overrides</h3><p>Blank fields inherit the global class defaults.</p><?php foreach($identity_defaults as $field=>$default): ?><p><label><?php echo esc_html(['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'][$field]); ?><br><input class="regular-text code" name="uupd_wsl_local_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_post_meta($selected,'_uupd_wsl_'.$field,true)); ?>" placeholder="<?php echo esc_attr(get_option('uupd_wsl_'.$field,$default)); ?>"></label></p><?php endforeach; ?><?php submit_button('Save product overrides','secondary'); ?></form>
+                    <?php
                     $bootloader = self::build_bootloader_snippet( $product );
                     $inline = self::build_inline_snippet( $product );
                     foreach ( [ 'Bootloader' => $bootloader, 'Inline licence box' => $inline ] as $label => $snippet ) : ?>
@@ -939,12 +953,16 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
             return 'UUPD_' . $vendor_base . '_' . $slug_base;
         }
 
+        protected static function valid_php_identifier($value,$namespace){$value=trim((string)$value," \\");$parts=explode('\\',$value);if(!$namespace&&count($parts)!==1)return false;foreach($parts as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return false;return true;}
+
         protected static function build_bootloader_snippet( array $product ) {
 		    $vendor      = self::get_vendor_slug( $product );
 		    $const       = self::build_vendor_slug_constant_stem( $vendor, $product['slug'] );
 		    $server      = trailingslashit( home_url( '/' ) );
 		    $plugin_name = (string) $product['name'];
 		    $menu_title  = $plugin_name . ' License';
+		    $ui_class='\\'.($product['ui_namespace']??get_option('uupd_wsl_ui_namespace','UUPD\\UI\\License\\V1')).'\\'.($product['ui_class']??get_option('uupd_wsl_ui_class','UUPD_License_UI'));
+		    $updater_class='\\'.($product['updater_namespace']??get_option('uupd_wsl_updater_namespace','UUPD\\V2')).'\\'.($product['updater_class']??get_option('uupd_wsl_updater_class','UUPD_Updater_V2'));
 
 		    return "define( '{$const}_VENDOR', '" . addslashes( (string) $vendor ) . "' );
 		"
@@ -970,7 +988,7 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
 		        . "    require_once __DIR__ . '/inc/class-uupd-license-ui.php';
 
 		"
-		        . "    \UUPD\UI\License\V1\UUPD_License_UI::register([
+		        . "    {$ui_class}::register([
 		"
 		        . "        'vendor'         => {$const}_VENDOR,
 		"
@@ -990,7 +1008,7 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
 		        . "    ]);
 
 		"
-		        . "    \UUPD\V2\UUPD_Updater_V2::register([
+		        . "    {$updater_class}::register([
 		"
 		        . "        'vendor'      => {$const}_VENDOR,
 		"
@@ -1015,7 +1033,8 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
 		    $vendor = self::get_vendor_slug( $product );
 		    $const  = self::build_vendor_slug_constant_stem( $vendor, $product['slug'] );
 
-		    return "<?php \\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( {$const}_SLUG, {$const}_VENDOR ); ?>";
+		    $ui_class = '\\' . ($product['ui_namespace']??get_option( 'uupd_wsl_ui_namespace', 'UUPD\UI\License\V1' )) . '\\' . ($product['ui_class']??get_option( 'uupd_wsl_ui_class', 'UUPD_License_UI' ));
+		    return "<?php {$ui_class}::render_box_for( {$const}_SLUG, {$const}_VENDOR ); ?>";
 		}
     }
 
