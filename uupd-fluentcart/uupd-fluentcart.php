@@ -40,23 +40,30 @@ if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
         register_setting( 'uupd_compat_transport', 'uupd_allow_query_license_key', [
             'type' => 'string', 'default' => '1', 'sanitize_callback' => static function ( $value ) { return '1' === (string) $value ? '1' : '0'; },
         ] );
+        register_setting('uupd_compat_transport','uupd_fluentcart_global_vendor',['type'=>'string','default'=>'','sanitize_callback'=>static function($value){return sanitize_key(str_replace('-','_',trim((string)$value)));}]);
+        foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) {
+            register_setting('uupd_compat_transport','uupd_fluentcart_'.$field,['type'=>'string','default'=>$default,'sanitize_callback'=>static function($value)use($field,$default){$value=trim((string)$value);if($value==='')return $default;foreach(explode('\\',ltrim($value,'\\')) as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return $default;return $value;}]);
+        }
     }
 }
 if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
     function uupd_compat_register_transport_settings() {
-        add_options_page( 'UUPD Key Transport', 'UUPD Key Transport', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
+        add_options_page( 'UUPD Settings', 'UUPD Settings', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
     }
 }
 if ( ! function_exists( 'uupd_compat_render_transport_settings' ) ) {
     function uupd_compat_render_transport_settings() {
         if ( ! current_user_can( 'manage_options' ) ) { return; }
         ?>
-        <div class="wrap"><h1><?php esc_html_e( 'UUPD Key Transport' ); ?></h1>
+        <div class="wrap"><h1><?php esc_html_e( 'UUPD Settings' ); ?></h1>
         <p><?php esc_html_e( 'Legacy URL query keys are enabled by default for backwards compatibility. Disable them after clients have moved to Authorization: Bearer.' ); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields( 'uupd_compat_transport' ); ?>
             <input type="hidden" name="uupd_allow_query_license_key" value="0">
             <label><input type="checkbox" name="uupd_allow_query_license_key" value="1" <?php checked( get_option( 'uupd_allow_query_license_key', '1' ), '1' ); ?>> <?php esc_html_e( 'Accept licence keys from the legacy key query parameter' ); ?></label>
+            <h2><?php esc_html_e('FluentCart global generator defaults'); ?></h2><p><?php esc_html_e('These values feed the FluentCart generator. Individual product overrides are managed in its generator screen.'); ?></p>
+            <p><label><?php esc_html_e('Global vendor slug'); ?><br><input class="regular-text" name="uupd_fluentcart_global_vendor" value="<?php echo esc_attr(get_option('uupd_fluentcart_global_vendor','')); ?>" placeholder="rup"></label></p>
+            <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; ?><p><label><?php echo esc_html($label); ?><br><input class="regular-text code" name="uupd_fluentcart_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_option('uupd_fluentcart_'.$field,$default)); ?>"></label></p><?php endforeach; ?>
             <?php submit_button(); ?>
         </form></div>
         <?php
@@ -769,6 +776,11 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
         }
 
 
+        protected static function valid_php_identifier( $value, $namespace ) {
+            $value=trim((string)$value," \\"); $parts=explode('\\',$value); if(!$namespace&&count($parts)!==1)return false;
+            foreach($parts as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return false; return true;
+        }
+
         protected static function get_vendor_slug() {
             $value = get_option( self::OPTION_VENDOR, '' );
             return is_string( $value ) ? sanitize_key( $value ) : '';
@@ -803,6 +815,8 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
 			}
 
 			$prefix = self::build_vendor_slug_constant_prefix( $vendor, $slug, $item_id );
+			$ui_class='\\'.($product['ui_namespace']??get_option('uupd_fluentcart_ui_namespace','UUPD\\UI\\License\\V1')).'\\'.($product['ui_class']??get_option('uupd_fluentcart_ui_class','UUPD_License_UI'));
+			$updater_class='\\'.($product['updater_namespace']??get_option('uupd_fluentcart_updater_namespace','UUPD\\V2')).'\\'.($product['updater_class']??get_option('uupd_fluentcart_updater_class','UUPD_Updater_V2'));
 			$server = apply_filters( 'uupd_fluentcart_compat/bootloader_server_base', home_url( '/' ), $product, $vendor );
 
 			$esc = static function ( $value ) {
@@ -832,7 +846,7 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
 			$lines[] = "    require_once __DIR__ . '/inc/updater.php';";
 			$lines[] = "    require_once __DIR__ . '/inc/class-uupd-license-ui.php';";
 			$lines[] = '';
-			$lines[] = "    \\UUPD\\UI\\License\\V1\\UUPD_License_UI::register([";
+			$lines[] = "    {$ui_class}::register([";
 			$lines[] = "        'vendor'         => {$c_vendor},";
 			$lines[] = "        'slug'           => {$c_slug},";
 			$lines[] = "        'item_id'        => {$c_item},";
@@ -848,7 +862,7 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
 			$lines[] = "        'capability'     => 'manage_options',";
 			$lines[] = "    ]);";
 			$lines[] = '';
-			$lines[] = "    \\UUPD\\V2\\UUPD_Updater_V2::register([";
+			$lines[] = "    {$updater_class}::register([";
 			$lines[] = "        'vendor'      => {$c_vendor},";
 			$lines[] = "        'plugin_file' => plugin_basename( {$c_file} ),";
 			$lines[] = "        'slug'        => {$c_slug},";
@@ -875,7 +889,8 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
 				(int) ( $product['item_id'] ?? 0 )
 			);
 
-			return "<?php \\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( UUPD_{$prefix}_SLUG, UUPD_{$prefix}_VENDOR ); ?>";
+			$ui_class='\\'.($product['ui_namespace']??get_option('uupd_fluentcart_ui_namespace','UUPD\\UI\\License\\V1')).'\\'.($product['ui_class']??get_option('uupd_fluentcart_ui_class','UUPD_License_UI'));
+			return "<?php {$ui_class}::render_box_for( UUPD_{$prefix}_SLUG, UUPD_{$prefix}_VENDOR ); ?>";
 		}
 
 
@@ -950,6 +965,10 @@ JS;
                     update_option( self::OPTION_VENDOR, $vendor, false );
                 }
             }
+            foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) {
+                if ( isset($_GET[$field]) && isset($_GET['uupd_fc_identity_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_GET['uupd_fc_identity_nonce'])),'uupd_fc_save_identity') && current_user_can('manage_options') ) { $value=trim(sanitize_text_field(wp_unslash($_GET[$field]))); if($value==='') delete_option('uupd_fluentcart_'.$field); elseif (self::valid_php_identifier($value,strpos($field,'namespace')!==false)) update_option('uupd_fluentcart_'.$field,$value,false); }
+            }
+            if (isset($_GET['uupd_save_local'], $_GET['product_id'], $_GET['uupd_fc_identity_nonce']) && wp_verify_nonce(sanitize_text_field(wp_unslash($_GET['uupd_fc_identity_nonce'])),'uupd_fc_save_identity') && current_user_can('manage_options')) { $pid=absint($_GET['product_id']); foreach(['updater_namespace','updater_class','ui_namespace','ui_class'] as $field) { $value=isset($_GET['uupd_local_'.$field])?trim(sanitize_text_field(wp_unslash($_GET['uupd_local_'.$field]))):''; if($value==='') delete_post_meta($pid,'_uupd_fc_'.$field); elseif(self::valid_php_identifier($value,strpos($field,'namespace')!==false)) update_post_meta($pid,'_uupd_fc_'.$field,$value); } }
 
             $products   = self::get_all_products();
             $selected   = isset( $_GET['product_id'] ) ? absint( $_GET['product_id'] ) : 0;
@@ -958,6 +977,7 @@ JS;
                 $vendor = 'yourvendor';
             }
             $product    = $selected ? self::resolve_product( '', $selected ) : [];
+            if ($product) { $identity_defaults=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI']; foreach($identity_defaults as $field=>$default) { $local=get_post_meta($selected,'_uupd_fc_'.$field,true); $product[$field]=($local===''||$local===$default)?get_option('uupd_fluentcart_'.$field,$default):$local; } }
             $bootloader = ! empty( $product ) ? self::build_bootloader_snippet( $product ) : '';
             $inline     = ! empty( $product ) ? self::build_inline_snippet( $product ) : '';
             ?>
@@ -968,7 +988,9 @@ JS;
 
                 <form method="get" action="">
                     <input type="hidden" name="page" value="<?php echo esc_attr( self::MENU_SLUG ); ?>" />
+                    <?php wp_nonce_field( 'uupd_fc_save_identity', 'uupd_fc_identity_nonce' ); ?>
                     <table class="form-table" role="presentation">
+                        <?php if ($selected) : ?><tr><th scope="row">Product class overrides</th><td><?php foreach (['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label) : $local=get_post_meta($selected,'_uupd_fc_'.$field,true); $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; if($local===$default)$local=''; ?><p><label><?php echo esc_html($label); ?><br><input class="regular-text code" name="uupd_local_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr($local); ?>" placeholder="<?php echo esc_attr(get_option('uupd_fluentcart_'.$field,$default)); ?>" /></label></p><?php endforeach; ?><p class="description">Blank values inherit the global class settings from UUPD Settings.</p><button type="submit" class="button" name="uupd_save_local" value="1">Save product overrides</button></td></tr><?php endif; ?>
                         <tr>
                             <th scope="row"><label for="uupd_vendor">Global vendor slug</label></th>
                             <td>
@@ -976,6 +998,9 @@ JS;
                                 <p class="description">Used for generated bootloader constants and vendor-aware UI/updater registration.</p>
                             </td>
                         </tr>
+                        <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; ?>
+                        <tr><th scope="row"><label for="<?php echo esc_attr($field); ?>"><?php echo esc_html($label); ?></label></th><td><input class="regular-text code" id="<?php echo esc_attr($field); ?>" name="<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_option('uupd_fluentcart_'.$field,$default)); ?>" /></td></tr>
+                        <?php endforeach; ?>
                         <tr>
                             <th scope="row"><label for="product_id">FluentCart product</label></th>
                             <td>

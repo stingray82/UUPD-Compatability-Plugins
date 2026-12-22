@@ -38,23 +38,28 @@ if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
         register_setting( 'uupd_compat_transport', 'uupd_allow_query_license_key', [
             'type' => 'string', 'default' => '1', 'sanitize_callback' => static function ( $value ) { return '1' === (string) $value ? '1' : '0'; },
         ] );
+        register_setting('uupd_compat_transport','edd_uupd_global_vendor',['type'=>'string','default'=>'','sanitize_callback'=>static function($value){return sanitize_key(str_replace('-','_',trim((string)$value)));}]);
+        foreach ( ['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'] as $field=>$default ) { register_setting('uupd_compat_transport','edd_uupd_global_'.$field,['type'=>'string','default'=>$default,'sanitize_callback'=>static function($value)use($default){$value=trim((string)$value);if($value==='')return $default;foreach(explode('\\',ltrim($value,'\\')) as $part)if(!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D',$part))return $default;return $value;}]); }
     }
 }
 if ( ! function_exists( 'uupd_compat_register_transport_settings' ) ) {
     function uupd_compat_register_transport_settings() {
-        add_options_page( 'UUPD Key Transport', 'UUPD Key Transport', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
+        add_options_page( 'UUPD Settings', 'UUPD Settings', 'manage_options', 'uupd-key-transport', 'uupd_compat_render_transport_settings' );
     }
 }
 if ( ! function_exists( 'uupd_compat_render_transport_settings' ) ) {
     function uupd_compat_render_transport_settings() {
         if ( ! current_user_can( 'manage_options' ) ) { return; }
         ?>
-        <div class="wrap"><h1><?php esc_html_e( 'UUPD Key Transport' ); ?></h1>
+        <div class="wrap"><h1><?php esc_html_e( 'UUPD Settings' ); ?></h1>
         <p><?php esc_html_e( 'Legacy URL query keys are enabled by default for backwards compatibility. Disable them after clients have moved to Authorization: Bearer.' ); ?></p>
         <form method="post" action="options.php">
             <?php settings_fields( 'uupd_compat_transport' ); ?>
             <input type="hidden" name="uupd_allow_query_license_key" value="0">
             <label><input type="checkbox" name="uupd_allow_query_license_key" value="1" <?php checked( get_option( 'uupd_allow_query_license_key', '1' ), '1' ); ?>> <?php esc_html_e( 'Accept licence keys from the legacy key query parameter' ); ?></label>
+            <h2><?php esc_html_e('Global vendor'); ?></h2><p><label><?php esc_html_e('Vendor slug'); ?><br><input class="regular-text" name="edd_uupd_global_vendor" value="<?php echo esc_attr(get_option('edd_uupd_global_vendor','')); ?>" placeholder="tdlab"></label></p><p class="description"><?php esc_html_e('Used by generated updater and license UI registration.'); ?></p>
+            <h2><?php esc_html_e('Global updater and license UI classes'); ?></h2><p><?php esc_html_e('Download settings inherit these values when blank and can override them independently.'); ?></p>
+            <?php foreach ( ['updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class'] as $field=>$label ) : $default=['updater_namespace'=>'UUPD\\V2','updater_class'=>'UUPD_Updater_V2','ui_namespace'=>'UUPD\\UI\\License\\V1','ui_class'=>'UUPD_License_UI'][$field]; ?><p><label><?php echo esc_html($label); ?><br><input class="regular-text code" name="edd_uupd_global_<?php echo esc_attr($field); ?>" value="<?php echo esc_attr(get_option('edd_uupd_global_'.$field,$default)); ?>"></label></p><?php endforeach; ?>
             <?php submit_button(); ?>
         </form></div>
         <?php
@@ -1030,6 +1035,8 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 			}
 
 			$cfg = array_merge( self::loader_settings( $post_id ), $overrides );
+			$updater_fqcn = '\\' . self::safe_php_name( $cfg['updater_namespace'], true, 'UUPD\\V2' ) . '\\' . self::safe_php_name( $cfg['updater_class'], false, 'UUPD_Updater_V2' );
+			$ui_fqcn = '\\' . self::safe_php_name( $cfg['ui_namespace'], true, 'UUPD\\UI\\License\\V1' ) . '\\' . self::safe_php_name( $cfg['ui_class'], false, 'UUPD_License_UI' );
 			if ( 'inline' === $cfg['mode'] ) { $cfg['placement'] = 'existing'; }
 			$creates_menu = 'inline' !== $cfg['mode'] && 'existing' !== $cfg['placement'];
 			$menu_slug = $cfg['menu_slug'] ?: $vendor . '-' . $slug;
@@ -1064,7 +1071,7 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 			$lines[] = "    require_once __DIR__ . '/" . $esc( $cfg['updater_path'] ) . "';";
 			$lines[] = "    require_once __DIR__ . '/" . $esc( $cfg['ui_path'] ) . "';";
 			$lines[] = '';
-			$lines[] = "    \\UUPD\\UI\\License\\V1\\UUPD_License_UI::register([";
+			$lines[] = "    {$ui_fqcn}::register([";
 			$lines[] = "        'vendor'         => {$c_vendor},";
 			$lines[] = "        'slug'           => {$c_slug},";
 			$lines[] = "        'item_id'        => {$c_item_no},";
@@ -1088,7 +1095,7 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 			$lines[] = "        'capability'     => 'manage_options',";
 			$lines[] = "    ]);";
 			$lines[] = '';
-			$lines[] = "    \\UUPD\\V2\\UUPD_Updater_V2::register([";
+			$lines[] = "    {$updater_fqcn}::register([";
 			$lines[] = "        'vendor'      => {$c_vendor},";
 			$lines[] = "        'plugin_file' => plugin_basename( {$c_main_file} ),";
 			$lines[] = "        'slug'        => {$c_slug},";
@@ -1100,20 +1107,38 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 			$lines[] = "    ]);";
 			$lines[] = "}, 1 );";
 
-			return [ 'bootloader' => implode( "\n", $lines ), 'inline' => "\\UUPD\\UI\\License\\V1\\UUPD_License_UI::render_box_for( {$c_slug}, {$c_vendor} );" ];
+			return [ 'bootloader' => implode( "\n", $lines ), 'inline' => "{$ui_fqcn}::render_box_for( {$c_slug}, {$c_vendor} );" ];
 
 		}
 
 		protected static function sanitize_loader_value( $key, $raw ) {
 			$value = sanitize_text_field( (string) $raw );
+			if ( in_array( $key, [ 'updater_namespace', 'ui_namespace', 'updater_class', 'ui_class' ], true ) ) { return self::valid_php_name( $value, strpos( $key, 'namespace' ) !== false ) ? $value : null; }
 			if ( 'mode' === $key ) { return in_array( $value, [ 'inline', 'menu', 'both' ], true ) ? $value : 'both'; }
 			if ( 'placement' === $key ) { return in_array( $value, [ 'existing', 'top', 'submenu' ], true ) ? $value : 'top'; }
 			if ( 'menu_slug' === $key ) { return sanitize_key( $value ); }
 			if ( in_array( $key, [ 'updater_path', 'ui_path' ], true ) ) {
 				$value = trim( str_replace( '\\', '/', $value ), '/' );
+				if ( '' === $value ) { return 'updater_path' === $key ? 'inc/updater.php' : 'inc/class-uupd-license-ui.php'; }
 				return strpos( $value, '..' ) === false && preg_match( '~^[a-zA-Z0-9_./-]+\.php$~', $value ) ? $value : null;
 			}
 			return $value;
+		}
+
+		protected static function valid_php_name( $value, $namespace ) {
+			$value = trim( (string) $value );
+			$value = ltrim( $value, '\\' );
+			$parts = explode( '\\', $value );
+			if ( ! $namespace && count( $parts ) !== 1 ) { return false; }
+			foreach ( $parts as $part ) { if ( ! preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/D', $part ) ) { return false; } }
+			return true;
+		}
+
+		protected static function safe_php_name( $value, $namespace, $fallback = '' ) {
+			$value = trim( (string) $value );
+			$value = ltrim( $value, '\\' );
+			if ( self::valid_php_name( $value, $namespace ) ) { return $value; }
+			return $fallback;
 		}
 
 		public static function ajax_loader_preview() {
@@ -1123,7 +1148,7 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 				wp_send_json_error( 'Permission denied.', 403 );
 			}
 			$overrides = [];
-			foreach ( [ 'mode', 'placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'return_path', 'updater_path', 'ui_path' ] as $key ) {
+			foreach ( [ 'mode', 'placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'return_path', 'updater_path', 'ui_path', 'updater_namespace', 'updater_class', 'ui_namespace', 'ui_class' ] as $key ) {
 				$field = 'edd_uupd_loader_' . $key;
 				if ( isset( $_POST[ $field ] ) && is_string( $_POST[ $field ] ) ) {
 					$value = self::sanitize_loader_value( $key, wp_unslash( $_POST[ $field ] ) );
@@ -1142,10 +1167,11 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
 				'mode' => 'both', 'placement' => 'top', 'menu_parent' => 'options-general.php',
 				'menu_slug' => '', 'menu_title' => '', 'page_title' => '', 'return_path' => '',
 				'updater_path' => 'inc/updater.php', 'ui_path' => 'inc/class-uupd-license-ui.php',
+				'updater_namespace'=>get_option('edd_uupd_global_updater_namespace','UUPD\\V2'),'updater_class'=>get_option('edd_uupd_global_updater_class','UUPD_Updater_V2'),'ui_namespace'=>get_option('edd_uupd_global_ui_namespace','UUPD\\UI\\License\\V1'),'ui_class'=>get_option('edd_uupd_global_ui_class','UUPD_License_UI'),
 			];
 			foreach ( $defaults as $key => $default ) {
 				$value = get_post_meta( $post_id, '_edd_uupd_loader_' . $key, true );
-				$defaults[ $key ] = metadata_exists( 'post', $post_id, '_edd_uupd_loader_' . $key ) && is_string( $value ) ? $value : $default;
+				$defaults[ $key ] = metadata_exists( 'post', $post_id, '_edd_uupd_loader_' . $key ) && is_string( $value ) && ( $value !== '' || ! in_array( $key, [ 'updater_path', 'ui_path' ], true ) ) ? $value : $default;
 			}
 			return $defaults;
 		}
@@ -1387,7 +1413,7 @@ if ( ! class_exists( 'EDD_UUPD_Compatibility_Layer' ) ) {
       if((mode === 'inline' || placement === 'existing') && !$('#edd_uupd_loader_return_path').val().trim()){
         $('#edd-uupd-preview-status').text('Set the existing settings page admin path before using this snippet.');
       }else{$('#edd-uupd-preview-status').text('Preview updated (not yet saved).');}
-    }).fail(function(xhr,status){if(status !== 'abort') $('#edd-uupd-preview-status').text('Could not generate preview. Check your PHP include paths.');});
+    }).fail(function(xhr,status){if(status !== 'abort'){var response=xhr.responseJSON;var message=response&&response.data?response.data:'Could not generate preview. Check your PHP include paths.';$('#edd-uupd-preview-status').text(message);}});
   }
   $(document).on('change input', '[name^="edd_uupd_loader_"]', syncLoader);
   $(document).on('click', '.edd-uupd-preview-copy', function(e){
@@ -1629,6 +1655,8 @@ JS;
 					'page_title' => 'New page title (optional)',
 					'updater_path' => 'Updater include path (relative to plugin root)',
 					'ui_path' => 'Licence UI include path (relative to plugin root)',
+					'updater_namespace' => 'Updater namespace (e.g. RUP\\Updater)', 'updater_class' => 'Updater class (e.g. Updater_V2)',
+					'ui_namespace' => 'License UI namespace (e.g. RUP\\UI\\License)', 'ui_class' => 'License UI class (e.g. License_UI)',
 				];
 				foreach ( $text_fields as $key => $label ) { ?>
 					<p data-uupd-field="<?php echo esc_attr( $key ); ?>"><label for="edd_uupd_loader_<?php echo esc_attr( $key ); ?>"><strong><?php echo esc_html( $label ); ?></strong></label><input class="widefat" type="text" id="edd_uupd_loader_<?php echo esc_attr( $key ); ?>" name="edd_uupd_loader_<?php echo esc_attr( $key ); ?>" value="<?php echo esc_attr( $cfg[$key] ); ?>" /></p>
@@ -1739,7 +1767,7 @@ JS;
 				return;
 			}
 
-			$loader_options = [ 'mode', 'placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'return_path', 'updater_path', 'ui_path' ];
+			$loader_options = [ 'mode', 'placement', 'menu_parent', 'menu_slug', 'menu_title', 'page_title', 'return_path', 'updater_path', 'ui_path', 'updater_namespace', 'updater_class', 'ui_namespace', 'ui_class' ];
 			foreach ( $loader_options as $key ) {
 				$field = 'edd_uupd_loader_' . $key;
 				if ( ! isset( $_POST[ $field ] ) || ! is_string( $_POST[ $field ] ) ) { continue; }
