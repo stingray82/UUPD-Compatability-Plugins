@@ -11,7 +11,7 @@ final class Stackless_FluentCart_UUPD_Settings {
 	}
 
 	public static function defaults() {
-		return array_merge(['metadata_transport' => 'both', 'generator_transport' => 'query'], self::identityDefaults());
+		return array_merge(['metadata_transport' => 'both', 'generator_transport' => 'query', 'append_previous_releases' => 'all'], self::identityDefaults());
 	}
 
 	public static function identityDefaults() {
@@ -65,10 +65,39 @@ final class Stackless_FluentCart_UUPD_Settings {
 		return sprintf(__('Enter a valid %s without a namespace, beginning with a letter or underscore and containing only letters, numbers and underscores.', 'stackless-fluentcart-uupd-bridge'), $labels[$field]);
 	}
 
+	/** Canonical values: all, a non-negative integer string, or an empty override. */
+	public static function sanitizeRetentionLimit($value, $allow_inherit = false) {
+		if (!is_string($value) && !is_int($value)) return null;
+		$value = strtolower(trim((string) $value));
+		if ($value === '') return $allow_inherit ? '' : 'all';
+		if ($value === 'all') return 'all';
+		if (!preg_match('/^[0-9]+$/D', $value)) return null;
+		$value = ltrim($value, '0') ?: '0';
+		$max = (string) PHP_INT_MAX;
+		if (strlen($value) > strlen($max) || (strlen($value) === strlen($max) && strcmp($value, $max) > 0)) return null;
+		return $value;
+	}
+
+	public static function retentionError() {
+		return __('Enter all or a non-negative whole number for previous release retention.', 'stackless-fluentcart-uupd-bridge');
+	}
+
+	/** Empty product values inherit dynamically; all is an explicit unlimited override. */
+	public static function productRetentionOverride($product_id) {
+		$saved = get_post_meta($product_id, Stackless_FluentCart_UUPD_Code_Generator::META, true);
+		return self::sanitizeRetentionLimit(is_array($saved) && array_key_exists('append_previous_releases', $saved) ? $saved['append_previous_releases'] : '', true) ?? '';
+	}
+
+	public static function releaseRetention($product_id) {
+		$override = self::productRetentionOverride($product_id);
+		return $override === '' ? self::get('append_previous_releases') : $override;
+	}
+
 	public static function get($key = null) {
 		$settings = wp_parse_args(get_option(self::OPTION, []), self::defaults());
 		$settings['metadata_transport'] = in_array($settings['metadata_transport'], ['both', 'header', 'parameter'], true) ? $settings['metadata_transport'] : 'both';
 		$settings['generator_transport'] = $settings['generator_transport'] === 'header' ? 'header' : 'query';
+		$settings['append_previous_releases'] = self::sanitizeRetentionLimit($settings['append_previous_releases']) ?? 'all';
 		foreach (self::identityDefaults() as $field => $default) {
 			$value = self::sanitizeIdentityValue($field, $settings[$field]);
 			$settings[$field] = ($value !== null && $value !== '') ? $value : $default;
@@ -95,6 +124,12 @@ final class Stackless_FluentCart_UUPD_Settings {
 			'generator_transport' => ($input['generator_transport'] ?? '') === 'header' ? 'header' : 'query',
 		];
 		$previous = self::get();
+		$limit = array_key_exists('append_previous_releases', $input) ? self::sanitizeRetentionLimit($input['append_previous_releases']) : $previous['append_previous_releases'];
+		if ($limit === null) {
+			add_settings_error(self::OPTION, 'invalid_append_previous_releases', self::retentionError());
+			$limit = $previous['append_previous_releases'];
+		}
+		$settings['append_previous_releases'] = $limit;
 		foreach (self::identityDefaults() as $field => $default) {
 			if (!array_key_exists($field, $input)) {
 				$settings[$field] = $previous[$field];
@@ -115,7 +150,7 @@ final class Stackless_FluentCart_UUPD_Settings {
 		if (!current_user_can('manage_options')) return;
 		$settings = self::get();
 		echo '<div class="wrap"><h1>' . esc_html__('Stackless FluentCart UUPD Bridge', 'stackless-fluentcart-uupd-bridge') . '</h1>';
-		echo '<p>' . esc_html__('Control license-key transport for update metadata requests and set global code generator defaults.', 'stackless-fluentcart-uupd-bridge') . '</p>';
+		echo '<p>' . esc_html__('Control license-key transport, append-mode release retention and global code generator defaults.', 'stackless-fluentcart-uupd-bridge') . '</p>';
 		echo '<form method="post" action="options.php">';
 		settings_fields('stackless_fluentcart_uupd_settings_group');
 		echo '<table class="form-table"><tbody>';
@@ -130,6 +165,12 @@ final class Stackless_FluentCart_UUPD_Settings {
 		}
 		echo '</select><p class="description">' . esc_html__('The product code generator also lets you change this per generated client.', 'stackless-fluentcart-uupd-bridge') . '</p></td></tr>';
 		echo '</tbody></table>';
+		echo '<h2>' . esc_html__('Append-mode release retention', 'stackless-fluentcart-uupd-bridge') . '</h2>';
+		echo '<table class="form-table"><tbody><tr><th scope="row"><label for="stackless-uupd-append-previous-releases">' . esc_html__('Previous releases to retain', 'stackless-fluentcart-uupd-bridge') . '</label></th><td>';
+		echo '<input class="regular-text" type="text" id="stackless-uupd-append-previous-releases" name="' . esc_attr(self::OPTION) . '[append_previous_releases]" value="' . esc_attr($settings['append_previous_releases']) . '" placeholder="all" spellcheck="false" aria-describedby="stackless-uupd-retention-help">';
+		echo '<p class="description" id="stackless-uupd-retention-help">' . esc_html__('Enter all (default) to keep every release, or a whole number of previous releases to keep in addition to the newly uploaded version. For example, 3 keeps the new version and the three highest previous versions; 0 keeps only the new version. Products can override this setting.', 'stackless-fluentcart-uupd-bridge') . '</p>';
+		echo '<p class="description">' . esc_html__('Applied after successful ZIP publishing in append mode, not when saving settings or updating details only. Older managed releases are removed from the available release history and product downloads, which can affect customers entitled to older versions. Manual or protected downloads and stored ZIP files are preserved.', 'stackless-fluentcart-uupd-bridge') . '</p>';
+		echo '</td></tr></tbody></table>';
 		echo '<h2>' . esc_html__('Global code generator defaults', 'stackless-fluentcart-uupd-bridge') . '</h2>';
 		echo '<p>' . esc_html__('Products inherit these values automatically unless they have an individual override in their UUPD code tab. Leave a global field empty to restore its original default. Existing saved product vendors are retained as overrides; clear them on the product to inherit the global vendor.', 'stackless-fluentcart-uupd-bridge') . '</p>';
 		$descriptions = [

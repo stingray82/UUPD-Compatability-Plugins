@@ -75,6 +75,9 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 					$problems[] = Stackless_FluentCart_UUPD_Settings::identityError($field);
 				}
 			}
+			if (array_key_exists('append_previous_releases', $input) && Stackless_FluentCart_UUPD_Settings::sanitizeRetentionLimit($input['append_previous_releases'], true) === null) {
+				$problems[] = Stackless_FluentCart_UUPD_Settings::retentionError();
+			}
 			if (($input['menu_placement'] ?? '') === 'submenu' && ($input['mode'] ?? '') !== 'inline'
 				&& ($input['menu_parent'] ?? '') === 'custom' && !self::validCustomParent($input['menu_parent_custom'] ?? '')) {
 				$problems[] = __('Enter a valid custom parent admin menu slug in the UUPD code generator.', 'stackless-fluentcart-uupd-bridge');
@@ -111,6 +114,7 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		// Keep inherited fields empty in product metadata. Never persist a copy
 		// of the global value, so later global edits reach inheriting products.
 		$defaults = array_fill_keys(array_keys(Stackless_FluentCart_UUPD_Settings::identityDefaults()), '') + [
+			'append_previous_releases' => '',
 			'slug' => $slug,
 			'version' => (string) (($config['version'] ?? '') ?: '1.0.0'),
 			'license_key_transport' => class_exists('Stackless_FluentCart_UUPD_Settings') && Stackless_FluentCart_UUPD_Settings::get('generator_transport') === 'header' ? 'header' : 'query',
@@ -160,6 +164,12 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 		echo '<div class="gtfc-admin-panel gtfc-uupd-panel">';
 		echo '<p>' . esc_html(sprintf(__('Generate client-side UUPD code for %s. Its software slug, version, and type are read from GT Extensions Software Licensing settings.', 'stackless-fluentcart-uupd-bridge'), get_the_title($product_id))) . '</p>';
 		if (empty($values['slug'])) echo '<div class="notice notice-warning"><p>' . esc_html__('Set and save the Software slug in GT Extensions → Software Licensing → Updates before generating code.', 'stackless-fluentcart-uupd-bridge') . '</p></div>';
+		echo '<h2>' . esc_html__('Append-mode release retention', 'stackless-fluentcart-uupd-bridge') . '</h2>';
+		echo '<table class="form-table"><tbody><tr><th scope="row"><label for="stackless-fc-uupd-append-previous-releases">' . esc_html__('Previous releases to retain', 'stackless-fluentcart-uupd-bridge') . '</label></th><td>';
+		echo '<input class="regular-text" name="uupd[append_previous_releases]" id="stackless-fc-uupd-append-previous-releases" type="text" value="' . esc_attr($values['append_previous_releases']) . '" placeholder="' . esc_attr($global['append_previous_releases']) . '" spellcheck="false" aria-describedby="stackless-fc-uupd-retention-help">';
+		echo '<p class="description" id="stackless-fc-uupd-retention-help">' . esc_html(sprintf(__('Leave blank to inherit the global limit (%s), enter all to retain every release, or enter a whole number of previous releases to keep alongside the new one (0 = new version only).', 'stackless-fluentcart-uupd-bridge'), $global['append_previous_releases'])) . '</p>';
+		echo '<p class="description">' . esc_html__('Only takes effect after a successful append-mode ZIP publish. Older managed downloads may no longer be available to customers. Manual or protected downloads and stored ZIP files are preserved. This setting does not change the generated client code.', 'stackless-fluentcart-uupd-bridge') . '</p>';
+		echo '</td></tr></tbody></table>';
 		echo '<div id="stackless-fluentcart-uupd-generator" data-product-id="' . esc_attr((string) $product_id) . '" data-nonce="' . esc_attr($nonce) . '"><table class="form-table"><tbody>';
 		foreach ($fields as $field => $label) {
 			$id = 'stackless-fc-uupd-' . $field;
@@ -288,7 +298,9 @@ final class Stackless_FluentCart_UUPD_Code_Generator {
 			$value = Stackless_FluentCart_UUPD_Settings::sanitizeIdentityValue($field, array_key_exists($field, $input) ? $input[$field] : ($defaults[$field] ?? ''));
 			$identity[$field] = $value === null ? ($defaults[$field] ?? '') : $value;
 		}
+		$limit = Stackless_FluentCart_UUPD_Settings::sanitizeRetentionLimit(array_key_exists('append_previous_releases', $input) ? $input['append_previous_releases'] : ($defaults['append_previous_releases'] ?? ''), true);
 		return $identity + [
+			'append_previous_releases' => $limit ?? ($defaults['append_previous_releases'] ?? ''),
 			'slug' => sanitize_title(sanitize_text_field($input['slug'] ?? $defaults['slug'])),
 			'version' => sanitize_text_field($input['version'] ?? $defaults['version']),
 			'license_key_transport' => ($input['license_key_transport'] ?? $defaults['license_key_transport']) === 'header' ? 'header' : 'query',

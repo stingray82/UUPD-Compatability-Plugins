@@ -148,7 +148,7 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		if (get_post_meta($id, self::DOWNLOADS, true) != $map) {
 			return new WP_Error('fluent_release_download_mapping', 'Download attached but its version mapping could not be saved.', ['status' => 500]);
 		}
-		// Do not delete old uploads or registry entries: previous signed/native links or
+		// Do not delete physical uploads or registry entries: previous signed/native links or
 		// merchant-managed assets may still use them. An identical-version retry keeps its row id.
 		return (string) $row->id;
 	}
@@ -188,6 +188,156 @@ final class Stackless_FluentCart_UUPD_Release_API {
 			$records[] = $record;
 		}
 		return \GTExtensionsFluentCart\Modules\SoftwareLicensing\Releases::merge($records, '');
+	}
+
+	/** Protect version/download references in variation overrides (including nested settings). */
+	private static function referencesRelease($value, $version, $download_id) {
+		if (is_array($value)) {
+			foreach ($value as $child) if (self::referencesRelease($child, $version, $download_id)) return true;
+			return false;
+		}
+		return (is_string($value) || is_int($value)) && ((string) $value === $version || (string) $value === (string) $download_id);
+	}
+
+	/** Replace metadata only if the value we inspected is still the current value. */
+	private static function retentionSave($id, $key, $previous, $next) {
+		if ($previous === $next) return true;
+		if (get_post_meta($id, $key, true) !== $previous) return false;
+		update_post_meta($id, $key, wp_slash($next), $previous);
+		return get_post_meta($id, $key, true) === $next;
+	}
+
+	/** Highest previous versions first; always keep the version just published. */
+	private static function previousVersionsToPrune($versions, $current, $limit) {
+		if ($limit === 'all') return [];
+		$versions = array_values(array_filter(array_map('strval', $versions), static function ($version) use ($current) {
+			return $version !== $current;
+		}));
+		usort($versions, static function ($a, $b) {
+			return version_compare($b, $a) ?: strcmp($b, $a);
+		});
+		return array_slice($versions, (int) $limit);
+	}
+
+	/**
+	 * Retire only tracked, unshared rows. Never unlink a stored ZIP or remove a
+	 * legacy registry/token entry. A missing row can be reconciled on retry.
+	 */
+	private static function retireRelease($id, $version, $published_version, $published_download) {
+		$class = 'GTExtensionsFluentCart\Modules\SoftwareLicensing\ProductConfig';
+		$model = '\FluentCart\App\Models\ProductDownload';
+		$current = $class::read($id);
+		if ((string) ($current['version'] ?? '') !== $published_version
+			|| (string) ($current['download_id'] ?? '') !== $published_download) return 'The selected release changed during retention; publish again to retry.';
+		$owned = self::ownedDownload($id, $version);
+		if (is_wp_error($owned)) return 'protected';
+		$map = $owned['map'];
+		$entry = $map[$version] ?? [];
+		$row_id = (int) ($entry['id'] ?? 0);
+		if (!$row_id || (string) $row_id === $published_download || $version === $published_version) return 'protected';
+		foreach ($map as $other_version => $other) {
+			if ((string) $other_version !== $version && (int) ($other['id'] ?? 0) === $row_id) return 'protected';
+		}
+		if (self::referencesRelease($class::variationOverrides($id), $version, $row_id)) return 'protected';
+
+		$raw_tags = get_post_meta($id, $class::FILE_VERSIONS_META, true);
+		$tags = is_array($raw_tags) ? $raw_tags : [];
+		$row = $owned['row'];
+		// Manually retagged rows and externally sourced release records are not ours to retire.
+		if (($row || array_key_exists($row_id, $tags)) && (string) ($tags[$row_id] ?? '') !== $version) return 'protected';
+		$raw_history = get_post_meta($id, $class::RELEASES_META, true);
+		$history = self::releaseHistory($id);
+		if (!empty($history[$version]['url'])) return 'protected';
+		// Without a row or tag, a surviving history record could be manual.
+		if (!$row && !array_key_exists($row_id, $tags) && isset($history[$version])) return 'protected';
+		// A second tagged download for this version may be a manually managed fallback.
+		foreach ($tags as $tag_id => $tag_version) {
+			if ((string) $tag_id !== (string) $row_id && (string) $tag_version === $version) return 'protected';
+		}
+
+		if ($row) {
+			// A scoped query removes only the verified product-download record, not the
+			// underlying storage object or other rows pointing at the same file path.
+			$model::query()->where('post_id', $id)->where('id', $row_id)
+				->where('driver', (string) $row->driver)->where('file_path', (string) $row->file_path)->delete();
+			if ($model::query()->where('post_id', $id)->where('id', $row_id)->first()) {
+				return 'Could not retire the tracked product download.';
+			}
+		}
+
+		if (isset($history[$version])) {
+			unset($history[$version]);
+			if (!self::retentionSave($id, $class::RELEASES_META, $raw_history, array_values($history))) {
+				return 'Could not save the pruned release history. Retry the ZIP publish.';
+			}
+		}
+		if (array_key_exists($row_id, $tags)) {
+			unset($tags[$row_id]);
+			if (!self::retentionSave($id, $class::FILE_VERSIONS_META, $raw_tags, $tags)) {
+				return 'Could not save the pruned file-version tags. Retry the ZIP publish.';
+			}
+		}
+		// Remove ownership last so interrupted metadata cleanup can be retried.
+		$next_map = $map;
+		unset($next_map[$version]);
+		if (!self::retentionSave($id, self::DOWNLOADS, $map, $next_map)) {
+			return 'Could not save the pruned download mapping. Retry the ZIP publish.';
+		}
+		return 'pruned';
+	}
+
+	/** Run only after a verified ZIP publish, and fail closed on ambiguous ownership. */
+	private static function retainPreviousReleases($id, $version, $download_id) {
+		$limit = Stackless_FluentCart_UUPD_Settings::releaseRetention($id);
+		$result = ['previous_limit' => $limit, 'pruned_versions' => [], 'protected_versions' => [], 'warnings' => []];
+		if ($limit === 'all') return $result;
+		$class = 'GTExtensionsFluentCart\Modules\SoftwareLicensing\ProductConfig';
+		try {
+			$map = get_post_meta($id, self::DOWNLOADS, true);
+			if (!is_array($map)) return $result;
+			$history = self::releaseHistory($id);
+			$tags = get_post_meta($id, $class::FILE_VERSIONS_META, true);
+			$tags = is_array($tags) ? $tags : [];
+			$versions = [];
+			$missing = [];
+			foreach ($map as $key => $entry) {
+				$previous = (string) $key;
+				if ($previous === $version || !preg_match('/^[0-9][A-Za-z0-9._+\-]*$/D', $previous)) continue;
+				$owned = self::ownedDownload($id, $previous);
+				$row_id = (int) ($entry['id'] ?? 0);
+				if (!$row_id || is_wp_error($owned) || !empty($history[$previous]['url'])
+					|| ((!empty($owned['row']) || array_key_exists($row_id, $tags)) && (string) ($tags[$row_id] ?? '') !== $previous)) {
+					$result['protected_versions'][] = $previous;
+					continue;
+				}
+				if (empty($owned['row'])) $missing[] = $previous;
+				else $versions[] = $previous;
+			}
+			// Missing tracked rows do not consume a retention slot; clean up stale records.
+			$candidates = array_merge(self::previousVersionsToPrune($versions, $version, $limit), $missing);
+			foreach ($candidates as $previous) {
+				$status = self::retireRelease($id, $previous, $version, $download_id);
+				if ($status === 'pruned') $result['pruned_versions'][] = $previous;
+				elseif ($status === 'protected') $result['protected_versions'][] = $previous;
+				else {
+					$result['warnings'][] = $previous . ': ' . $status;
+					break;
+				}
+			}
+			$class::flush($id);
+			$saved = $class::releases($id);
+			foreach ($result['pruned_versions'] as $previous) {
+				if (isset($saved[$previous])) $result['warnings'][] = $previous . ': Stackless still reports this release. Check its licensing configuration.';
+			}
+			if (!isset($saved[$version]) || (string) ($class::package($id)['id'] ?? '') !== $download_id) {
+				$result['warnings'][] = 'Could not verify the selected release after retention. Check product licensing settings.';
+			}
+		} catch (\Throwable $e) {
+			// The new release has already been verified; do not report it as failed.
+			$result['warnings'][] = 'Release saved, but retention could not finish. Check the FluentCart and PHP logs and retry the ZIP publish.';
+			$class::flush($id);
+		}
+		return $result;
 	}
 
 	/** Store the time of a successful publish, independently for each offered version. */
@@ -266,7 +416,7 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		$version = preg_replace('/^v/i', '', trim((string) $request->get_param('version')));
 		if (!$version || strlen($version) > 64 || !preg_match('/^[0-9][A-Za-z0-9._+\-]*$/', $version)) return new WP_Error('fluent_release_version', 'Invalid version.', ['status' => 400]);
 		$mode = sanitize_key((string) ($request->get_param('download_mode') ?: 'append'));
-		if ($mode !== 'append') return new WP_Error('fluent_release_mode', 'Use append for FluentCart releases. Automatic removal of earlier customer downloads is not supported.', ['status' => 400]);
+		if ($mode !== 'append') return new WP_Error('fluent_release_mode', 'Use append for FluentCart releases. Other download modes are not supported.', ['status' => 400]);
 		foreach (['requires_wp', 'tested_wp', 'requires_php'] as $field) if ($request->has_param($field) && !preg_match('/^[0-9.]*$/', (string) $request->get_param($field))) return new WP_Error('fluent_release_field', 'Invalid ' . $field . '.', ['status' => 400]);
 		$file = $request->get_file_params()['package'] ?? null;
 		$external = trim((string) $request->get_param('download_url'));
@@ -355,8 +505,15 @@ final class Stackless_FluentCart_UUPD_Release_API {
 		if (!self::recordUpdatedAt($id, $version, $updated_at)) {
 			return new WP_Error('fluent_release_date_save', 'Release saved but its last updated timestamp could not be verified. Retry the release.', ['status' => 500]);
 		}
+		// A details-only publish must not remove existing customer downloads.
+		$retention = $download_id !== '' ? self::retainPreviousReleases($id, $version, $download_id) : null;
 		clean_post_cache($id);
 		$response = new WP_REST_Response(['success' => true, 'id' => $id, 'product_id' => $id, 'slug' => $slug, 'version' => $version, 'download_mode' => $mode, 'package' => (bool) $class::package($id), 'download_id' => $download_id, 'storage_driver' => $download_id !== '' ? 'local' : '', 'filename' => $download_id !== '' ? $filename : '', 'last_updated' => get_date_from_gmt(gmdate('Y-m-d H:i:s', $updated_at))], 200);
+		if ($retention !== null) {
+			$data = $response->get_data();
+			$data['retention'] = $retention;
+			$response->set_data($data);
+		}
 		$response->header('Cache-Control', 'no-store');
 		return $response;
 	}
