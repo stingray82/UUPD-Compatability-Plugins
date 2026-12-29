@@ -67,6 +67,7 @@ final class Stackless_EDD_UUPD_Bridge {
         add_filter('stackless_edd_software_licensing_info_payload', [__CLASS__, 'artwork'], 10, 2);
         add_filter('stackless_edd_software_licensing_info_payload', [__CLASS__, 'detail_sections'], 20, 2);
         add_filter('stackless_edd_software_licensing_version_payload', [__CLASS__, 'version_artwork'], 10, 3);
+        require_once __DIR__ . '/includes/class-release-retention.php';
         require_once __DIR__ . '/includes/class-release-api.php';
         Stackless_EDD_UUPD_Release_API::boot();
     }
@@ -214,6 +215,7 @@ final class Stackless_EDD_UUPD_Bridge {
     public static function panel($post) {
         if (!current_user_can('edit_post',$post->ID)) return;
         wp_nonce_field('stackless_edd_uupd_save','stackless_edd_uupd_nonce');
+        Stackless_EDD_UUPD_Retention::field($post->ID);
         $defaults=self::default_values($post);
         $labels=['vendor'=>'Vendor / namespace','software_slug'=>'UUPD software slug (must match EDD licensing)','type'=>'Software type','mode'=>'Licence UI display','menu_placement'=>'Licence page placement','menu_parent'=>'Parent admin menu','menu_slug'=>'Licence menu slug','return_path'=>'Existing page return path (admin-relative)','menu_title'=>'Admin menu title','page_title'=>'Page heading','updater_path'=>'Updater PHP include path','ui_path'=>'Licence UI PHP include path','updater_namespace'=>'Updater namespace','updater_class'=>'Updater class','ui_namespace'=>'License UI namespace','ui_class'=>'License UI class','icon_1x'=>'Plugin icon (128 × 128) URL','icon_2x'=>'Plugin icon (256 × 256) URL','banner_low'=>'Plugin banner (772 × 250) URL','banner_high'=>'Plugin banner (1544 × 500) URL'];
         $choices=['type'=>['plugin'=>'WordPress plugin','theme'=>'WordPress theme'],
@@ -336,6 +338,7 @@ final class Stackless_EDD_UUPD_Bridge {
         <?php
     }
     public static function save($id,$post) {
+        Stackless_EDD_UUPD_Retention::save($id);
         if(wp_is_post_revision($id)||!isset($_POST['stackless_edd_uupd_nonce'])||!wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['stackless_edd_uupd_nonce'])),'stackless_edd_uupd_save')||!current_user_can('edit_post',$id))return;
         foreach(self::fields() as $field){$key=self::META_PREFIX.$field;if(!isset($_POST[$key])||!is_scalar($_POST[$key]))continue;$v=sanitize_text_field(wp_unslash($_POST[$key]));if(strpos($field,'icon_')===0||strpos($field,'banner_')===0)$v=esc_url_raw($v,['https']);if($field==='software_slug')$v=sanitize_title($v);if($field==='vendor')$v=sanitize_key(str_replace('-','_',$v));if($field==='menu_slug')$v=sanitize_key($v);if($field==='menu_parent')$v=self::safe_menu_parent($v);if(in_array($field,['updater_path','ui_path'],true))$v=self::safe_path($v,$field==='updater_path'?'inc/updater.php':'inc/class-uupd-license-ui.php');if(in_array($field,['updater_namespace','ui_namespace','updater_class','ui_class'],true))$v=self::safe_php_name($v,strpos($field,'namespace')!==false);update_post_meta($id,$key,$v);}
     }

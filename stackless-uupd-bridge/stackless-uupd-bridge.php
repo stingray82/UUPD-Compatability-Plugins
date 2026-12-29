@@ -72,6 +72,7 @@ final class Stackless_UUPD_Bridge {
         add_filter('stackless_software_licensing_info_payload', [__CLASS__, 'artwork_payload'], 10, 3);
         require_once __DIR__ . '/includes/class-variation-releases.php';
         Stackless_UUPD_Variation_Releases::boot();
+        require_once __DIR__ . '/includes/class-release-retention.php';
         require_once __DIR__ . '/includes/class-release-api.php';
         Stackless_UUPD_Release_API::boot();
     }
@@ -246,6 +247,7 @@ final class Stackless_UUPD_Bridge {
         echo '<div id="stackless_uupd_panel" class="panel woocommerce_options_panel"><div class="options_group">';
         echo '<p style="padding:12px">Configure <strong>Licensing</strong> first. Both snippets belong inside an existing PHP file (plugin main file or theme functions.php); neither contains an opening PHP tag. Changes below refresh the preview without saving.</p>';
         woocommerce_wp_text_input(['id' => self::META_PREFIX . 'vendor', 'label' => 'UUPD Vendor', 'value' => $vendor, 'description' => 'Stable vendor namespace, e.g. tdlab', 'desc_tip' => true]);
+        Stackless_UUPD_Retention::field($id);
         woocommerce_wp_select(['id' => self::META_PREFIX . 'type', 'label' => 'Software type', 'value' => $type, 'options' => ['plugin'=>'Plugin', 'theme'=>'Theme']]);
         woocommerce_wp_select(['id' => self::META_PREFIX . 'mode', 'label' => 'Licence UI', 'value' => $mode, 'options' => ['inline'=>'Inline only', 'menu'=>'Menu only', 'both'=>'Inline + menu']]);
         woocommerce_wp_select(['id' => self::META_PREFIX . 'menu_placement', 'label' => 'Menu placement', 'value' => $placement, 'options' => ['existing'=>'Use existing settings page (no new menu)', 'top'=>'Create new top-level menu', 'submenu'=>'Create submenu under parent']]);
@@ -318,6 +320,7 @@ SCRIPT;
     }
 
     public static function save($product) {
+        Stackless_UUPD_Retention::save($product->get_id());
         $product->update_meta_data('_stackless_uupd_bulk_enabled', isset($_POST['_stackless_uupd_bulk_enabled']) ? 'yes' : 'no');
         if (isset($_POST['_stackless_uupd_release_scope'])) {
             $scope = sanitize_key(wp_unslash($_POST['_stackless_uupd_release_scope']));

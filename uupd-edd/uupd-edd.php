@@ -13,6 +13,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/includes/class-native-release-receiver.php';
+
 if ( ! function_exists( 'uupd_compat_metadata_key' ) ) {
     function uupd_compat_metadata_key( $request = null ) {
         $authorization = $request instanceof WP_REST_Request ? $request->get_header( 'authorization' ) : '';

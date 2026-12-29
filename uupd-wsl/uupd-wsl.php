@@ -13,6 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 require_once __DIR__ . '/uupd-generator-menu.php';
+require_once __DIR__ . '/includes/class-native-release-receiver.php';
 
 
 if ( ! function_exists( 'uupd_compat_metadata_key' ) ) {
@@ -491,7 +492,7 @@ if ( ! class_exists( 'UUPD_WSL_Compatibility_Layer' ) ) {
                 'download_link'   => (string) $download,
                 'requires'        => (string) ( self::read_first_non_empty( $payload, [ 'requires', 'min_wp_version' ] ) ?: ( $post_id ? get_post_meta( $post_id, '_sl_version_required', true ) : '' ) ),
                 'tested'          => (string) ( $payload['tested'] ?? ( $post_id ? get_post_meta( $post_id, '_sl_tested_up_to', true ) : '' ) ),
-                'requires_php'    => (string) ( $payload['requires_php'] ?? '7.4' ),
+                'requires_php'    => (string) ( $payload['requires_php'] ?? ( $post_id ? get_post_meta( $post_id, '_uupd_requires_php', true ) : '' ) ?: '7.4' ),
                 'last_updated'    => (string) ( $payload['last_updated'] ?? ( $post_id ? get_post_meta( $post_id, '_sl_last_updated', true ) : '' ) ),
                 'sections'        => $sections,
                 'banners'         => $banners,

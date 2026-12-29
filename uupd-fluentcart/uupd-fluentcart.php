@@ -13,6 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 require_once __DIR__ . '/uupd-generator-menu.php';
+require_once __DIR__ . '/includes/class-native-release-receiver.php';
 
 
 if ( ! function_exists( 'uupd_compat_metadata_key' ) ) {
@@ -331,6 +332,12 @@ if ( ! class_exists( 'UUPD_FluentCart_Compatibility_Layer' ) ) {
                 ];
             }
 
+            $id=(int)$product['item_id'];
+            foreach(['requires'=>'_uupd_requires_at_least','tested'=>'_uupd_tested_up_to','requires_php'=>'_uupd_requires_php'] as $field=>$key) {
+                $saved=get_post_meta($id,$key,true);if($saved!=='')$mapped[$field]=$saved;
+            }
+            $changelog=get_post_meta($id,'_uupd_changelog',true);
+            if($changelog!=='')$mapped['sections']['changelog']=$changelog;
             return $mapped;
         }
 

@@ -54,6 +54,11 @@ final class Stackless_EDD_UUPD_Release_API {
         if($external&&(!wp_http_validate_url($external)||stripos($external,'https://')!==0||!preg_match('/\.zip(?:\?.*)?$/i',$external)))return new WP_Error('edd_release_url','Use a valid HTTPS ZIP URL.', ['status'=>400]);
         if(!$upload&&!$external&&!\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::package($id,null))return new WP_Error('edd_release_package','First release requires a ZIP.', ['status'=>400]);
         foreach(['icon_1x','icon_2x','banner_low','banner_high'] as $art) if($r->has_param($art)) { $value=trim((string)$r->get_param($art)); if($value!==''&&(!wp_http_validate_url($value)||stripos($value,'https://')!==0))return new WP_Error('edd_release_artwork','Artwork must be HTTPS.', ['status'=>400]); }
+        if ($upload) {
+            $owned = Stackless_EDD_UUPD_Retention::tracked($id, $version);
+            $rows = get_post_meta($id, 'edd_download_files', true); $rows = is_array($rows) ? $rows : [];
+            if (!empty($owned['id']) && isset($rows[$owned['id']]) && $rows[$owned['id']]['file'] !== $owned['file']) return new WP_Error('release_download_changed', 'This version is attached to a manually changed file. No file was overwritten.', ['status'=>409]);
+        }
         $slug=strtolower((string)$r['slug']);$url=$external;$path='';
         if($upload){
             if(!is_array($upload)||($upload['error']??-1)!==UPLOAD_ERR_OK||!is_uploaded_file($upload['tmp_name']??''))return new WP_Error('edd_release_upload','Invalid upload.', ['status'=>400]);
@@ -81,11 +86,13 @@ final class Stackless_EDD_UUPD_Release_API {
             $oldKey=\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::packageFileKey($id,null);
             $tags=\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::fileVersions($id);
             if($oldKey!==''&&$config['version']!==''&&isset($rows[$oldKey]))$tags[$oldKey]=$config['version'];
-            $key='stackless_uupd_'.str_replace('-','_',wp_generate_uuid4());
+            $owned=Stackless_EDD_UUPD_Retention::tracked($id,$version);
+            $key=$upload && !empty($owned['id']) && isset($rows[$owned['id']]) && $rows[$owned['id']]['file']===$owned['file'] ? $owned['id'] : 'stackless_uupd_'.str_replace('-','_',wp_generate_uuid4());
             $entry=['name'=>$slug.' '.$version,'file'=>$url,'condition'=>'all','attachment_id'=>0];
             // Put the current update file first. Never remove historical files needed by prior licenses.
             $rows=[$key=>$entry]+$rows;
             update_post_meta($id,'edd_download_files',$rows);
+            $tags[$key]=$version;
             update_post_meta($id,\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::FILE_VERSIONS_META,$tags);
             update_post_meta($id,self::P.'package_source','download');update_post_meta($id,self::P.'download_id',$key);update_post_meta($id,self::P.'package_url','');
         }
@@ -107,7 +114,12 @@ final class Stackless_EDD_UUPD_Release_API {
         update_post_meta($id,self::P.'version',$version);
         if($r->get_param('publish'))wp_update_post(['ID'=>$id,'post_status'=>'publish']);
         clean_post_cache($id);
-        $result=new WP_REST_Response(['success'=>true,'id'=>$id,'download_id'=>$id,'slug'=>(string)$r['slug'],'version'=>$version,'download_mode'=>$mode,'download_count'=>count((array)get_post_meta($id,'edd_download_files',true)),'package'=>!!($url||\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::package($id,null)),'last_updated'=>current_time('mysql')],200);
+        $retention=null;
+        if ($upload && $path) {
+            try { Stackless_EDD_UUPD_Retention::track($id,$version,$key,$url); $retention=$mode==='append' ? Stackless_EDD_UUPD_Retention::retain($id,$version,$key) : null; }
+            catch (Throwable $e) { $retention=['previous_limit'=>Stackless_EDD_UUPD_Retention::limit($id),'pruned_versions'=>[],'protected_versions'=>[],'warnings'=>['Release saved but ownership could not be recorded.']]; }
+        }
+        $result=new WP_REST_Response(['retention'=>$retention,'success'=>true,'id'=>$id,'download_id'=>$id,'slug'=>(string)$r['slug'],'version'=>$version,'download_mode'=>$mode,'download_count'=>count((array)get_post_meta($id,'edd_download_files',true)),'package'=>!!($url||\StacklessEDD\Modules\SoftwareLicensing\ProductConfig::package($id,null)),'last_updated'=>current_time('mysql')],200);
         $result->header('Cache-Control','no-store');return $result;
     }
 }

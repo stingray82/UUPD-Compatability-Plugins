@@ -13,6 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 require_once __DIR__ . '/uupd-generator-menu.php';
+require_once __DIR__ . '/includes/class-native-release-receiver.php';
 
 
 if ( ! function_exists( 'uupd_compat_metadata_key' ) ) {

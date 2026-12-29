@@ -38,7 +38,7 @@ final class Stackless_UUPD_Release_API {
         if (!$version || strlen($version)>64 || !preg_match('/^[0-9][A-Za-z0-9._+\\-]*$/', $version)) {
             return new WP_Error('release_version','A valid version is required.', ['status'=>400]);
         }
-        $download_mode = sanitize_key((string)($request->get_param('download_mode') ?: 'replace'));
+        $download_mode = sanitize_key((string)($request->get_param('download_mode') ?: 'append'));
         if (!in_array($download_mode, ['replace', 'append'], true)) {
             return new WP_Error('release_download_mode', 'download_mode must be replace or append.', ['status'=>400]);
         }
@@ -74,6 +74,11 @@ final class Stackless_UUPD_Release_API {
                 }
                 $product->update_meta_data('_stackless_uupd_'.$artwork_field, $artwork_url ? esc_url_raw($artwork_url) : '');
             }
+        }
+        if ($upload) {
+            $owned = Stackless_UUPD_Retention::tracked($product->get_id(), $version);
+            $rows = $product->get_downloads();
+            if (!empty($owned['id']) && isset($rows[$owned['id']]) && $rows[$owned['id']]->get_file() !== $owned['file']) return new WP_Error('release_download_changed', 'This version is attached to a manually changed file. No file was overwritten.', ['status'=>409]);
         }
         $artifact = null;
         if ($upload) {
@@ -136,7 +141,8 @@ final class Stackless_UUPD_Release_API {
         if ($artifact || $url) {
             $downloads = $download_mode === 'append' ? $product->get_downloads() : [];
             // Retain unique Woo download IDs in append mode; never overwrite history.
-            $selected = wp_generate_uuid4();
+            $owned = Stackless_UUPD_Retention::tracked($product->get_id(), $version);
+            $selected = $upload && !empty($owned['id']) && isset($downloads[$owned['id']]) && $downloads[$owned['id']]->get_file() === $owned['file'] ? $owned['id'] : wp_generate_uuid4();
             $download = new WC_Product_Download();
             $download->set_id($selected);
             $download->set_name(sanitize_key((string)$request['slug']) . ' ' . $version);
@@ -175,7 +181,13 @@ final class Stackless_UUPD_Release_API {
                 return new WP_Error('release_variations_failed', $distribution->get_error_message(), ['status'=>500, 'parent_updated'=>true]);
             }
         }
-        $response = new WP_REST_Response(['success'=>true, 'id'=>$product->get_id(),'slug'=>sanitize_key((string)$request['slug']), 'status'=>$product->get_status(), 'version'=>$version, 'download_mode'=>$download_mode, 'download_count'=>count($product->get_downloads()), 'package'=>!!($artifact || $url || \Stackless\Modules\SoftwareLicensing\ProductConfig::package($product)), 'last_updated'=>current_time('mysql'), 'distribution'=>$distribution], ($distribution && !empty($distribution['failed'])) ? 207 : 200);
+        $retention = null;
+        if ($upload && $artifact) {
+            try { Stackless_UUPD_Retention::track($product->get_id(), $version, $selected, $artifact); $retention = $download_mode === 'append' ? Stackless_UUPD_Retention::retain($product->get_id(), $version, $selected) : null; }
+            catch (Throwable $e) { $retention = ['previous_limit'=>Stackless_UUPD_Retention::limit($product->get_id()), 'pruned_versions'=>[], 'protected_versions'=>[], 'warnings'=>['Release saved but ownership could not be recorded.']]; }
+            $product = wc_get_product($product->get_id());
+        }
+        $response = new WP_REST_Response(['success'=>true, 'id'=>$product->get_id(),'slug'=>sanitize_key((string)$request['slug']), 'status'=>$product->get_status(), 'version'=>$version, 'download_mode'=>$download_mode, 'download_count'=>count($product->get_downloads()), 'package'=>!!($artifact || $url || \Stackless\Modules\SoftwareLicensing\ProductConfig::package($product)), 'last_updated'=>current_time('mysql'), 'distribution'=>$distribution, 'retention'=>$retention], ($distribution && !empty($distribution['failed'])) ? 207 : 200);
         $response->header('Cache-Control','no-store');
         return $response;
     }

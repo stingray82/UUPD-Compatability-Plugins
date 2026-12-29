@@ -22,3 +22,10 @@ Release uploads now replace the saved changelog with the submitted content and a
 
 = 1.0.0 =
 Initial public release
+
+
+Append-mode API release retention
+---------------------------------
+Settings > Stackless EDD releases sets the global Previous releases to retain limit. The default is all. The product UUPD tab overrides it: blank inherits the current global value, all explicitly keeps every release, and a non-negative integer keeps that many highest previous versions alongside the published version (0 keeps only the new release). Save settings before deploying.
+
+Limits apply only after successful append-mode API ZIP publishes, including same-version retries; details-only requests and external URLs do not prune. API publishing defaults to append. Only ZIP releases tracked by this bridge from this update onward are eligible; existing untracked/manual downloads and physical ZIP files are preserved. Edited, shared, externally sourced or variation-referenced releases are protected. The authenticated response includes retention.previous_limit, pruned_versions, protected_versions and warnings. Protected releases may exceed the limit. Settings changes alone do not prune.
